@@ -1,0 +1,41 @@
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    app_name: str = "Kannada Anganwadi Literacy Assessment API"
+    app_env: str = "local"
+    debug: bool = False
+    api_v1_prefix: str = "/api/v1"
+
+    secret_key: str = "change-me-in-local-env"
+    access_token_expire_minutes: int = 30
+    algorithm: str = "HS256"
+
+    database_url: str = "postgresql+psycopg://anganwadi:anganwadi@localhost:5432/anganwadi_db"
+
+    celery_broker_url: str = "amqp://guest:guest@localhost:5672//"
+    celery_result_backend: str = "rpc://"
+
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key_id: str = "minioadmin"
+    s3_secret_access_key: str = "minioadmin"
+    s3_bucket_name: str = "anganwadi-audio-private"
+    s3_region: str = "ap-south-1"
+
+    voice_provider: str = "stub"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
