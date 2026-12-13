@@ -1,1 +1,1 @@
-"""Celery background workers for deferred Kannada STT and evaluation."""
+"""In-process background voice processing and PostgreSQL job retry helpers."""

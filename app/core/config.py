@@ -18,8 +18,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://anganwadi:anganwadi@localhost:5432/anganwadi_db"
 
-    celery_broker_url: str = "amqp://guest:guest@localhost:5672//"
-    celery_result_backend: str = "rpc://"
+    job_max_retries: int = 3
 
     s3_endpoint_url: str = "http://localhost:9000"
     s3_access_key_id: str = "minioadmin"

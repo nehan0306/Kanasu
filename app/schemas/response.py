@@ -77,3 +77,9 @@ class ResponseEvaluationDto(BaseModel):
     transcript_kn: str | None = None
     evaluation_status: str
     score: float | None = None
+
+
+class RetryJobsResponse(BaseModel):
+    """Summary returned when triggering retry of pending/failed voice jobs."""
+
+    queued_count: int

@@ -1,14 +1,17 @@
 import hashlib
 import uuid
 
+from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.assessment import (
     AssessmentCycle,
     AssessmentSession,
     AssessmentSessionQuestion,
 )
+from app.models.directory import OperatorAnganwadiAssignment
 from app.models.question_bank import Question
 from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
 from app.schemas.response import (
@@ -17,6 +20,7 @@ from app.schemas.response import (
     MediaUploadInitRequest,
     MediaUploadInitResponse,
     ResponseEvaluationDto,
+    RetryJobsResponse,
     SubmitResponseDto,
     SubmitResponseMetadataRequest,
 )
@@ -27,7 +31,7 @@ from app.services.storage_service import (
     upload_audio_bytes,
     verify_uploaded_object,
 )
-from app.workers.tasks import process_media_asset
+from app.workers.tasks import process_media_asset_bg
 
 
 class ResponseValidationError(Exception):
@@ -90,12 +94,12 @@ def _enqueue_processing_job(db: Session, media: MediaAsset) -> ProcessingJob:
     return job
 
 
-def _dispatch_celery_task(media_id: uuid.UUID) -> None:
-    try:
-        process_media_asset.delay(str(media_id))
-    except Exception:
-        # Broker may be unavailable in local unit tests or offline dev; job row remains QUEUED.
-        pass
+def _schedule_background_processing(
+    background_tasks: BackgroundTasks | None,
+    media_id: uuid.UUID,
+) -> None:
+    if background_tasks is not None:
+        background_tasks.add_task(process_media_asset_bg, media_id)
 
 
 def submit_response_metadata(
@@ -104,6 +108,7 @@ def submit_response_metadata(
     session_id: uuid.UUID,
     request: SubmitResponseMetadataRequest,
     idempotency_key: str | None = None,
+    background_tasks: BackgroundTasks | None = None,
 ) -> SubmitResponseDto:
     """Idempotently save response metadata for a question in an assessment session."""
     session, cycle = _load_authorized_session(db, operator_id, session_id)
@@ -179,7 +184,7 @@ def submit_response_metadata(
 
     db.commit()
     if media_to_dispatch is not None:
-        _dispatch_celery_task(media_to_dispatch)
+        _schedule_background_processing(background_tasks, media_to_dispatch)
     db.refresh(response)
     return SubmitResponseDto(
         id=response.id,
@@ -200,6 +205,7 @@ def submit_response_multipart(
     audio_bytes: bytes,
     content_type: str,
     idempotency_key: str | None = None,
+    background_tasks: BackgroundTasks | None = None,
 ) -> SubmitResponseDto:
     """Save response metadata and upload original audio bytes in one multipart request."""
     session, cycle = _load_authorized_session(db, operator_id, session_id)
@@ -276,7 +282,7 @@ def submit_response_multipart(
     db.flush()
     _enqueue_processing_job(db, media)
     db.commit()
-    _dispatch_celery_task(media.id)
+    _schedule_background_processing(background_tasks, media.id)
 
     return SubmitResponseDto(
         id=response.id,
@@ -332,6 +338,7 @@ def complete_media_upload(
     operator_id: uuid.UUID,
     media_id: uuid.UUID,
     request: MediaUploadCompleteRequest,
+    background_tasks: BackgroundTasks | None = None,
 ) -> MediaStatusDto:
     """Verify checksum/size on upload completion, mark UPLOADED, and enqueue STT/evaluation."""
     media = db.get(MediaAsset, media_id)
@@ -352,7 +359,7 @@ def complete_media_upload(
         media.upload_status = "UPLOADED"
         _enqueue_processing_job(db, media)
         db.commit()
-        _dispatch_celery_task(media.id)
+        _schedule_background_processing(background_tasks, media.id)
 
     eval_status = "PENDING"
     if media.response_id:
@@ -409,3 +416,35 @@ def get_response_evaluation(
         evaluation_status=response.evaluation_status,
         score=response.score,
     )
+
+
+def retry_pending_operator_jobs(
+    db: Session,
+    operator_id: uuid.UUID,
+    background_tasks: BackgroundTasks | None = None,
+    limit: int = 20,
+) -> RetryJobsResponse:
+    """Schedule retries for QUEUED or FAILED voice jobs within the operator's authorized centres."""
+    max_retries = get_settings().job_max_retries
+    stmt = (
+        select(ProcessingJob.media_asset_id)
+        .join(MediaAsset, MediaAsset.id == ProcessingJob.media_asset_id)
+        .join(AssessmentSession, AssessmentSession.id == MediaAsset.session_id)
+        .join(AssessmentCycle, AssessmentCycle.id == AssessmentSession.cycle_id)
+        .join(
+            OperatorAnganwadiAssignment,
+            OperatorAnganwadiAssignment.anganwadi_id == AssessmentCycle.anganwadi_id,
+        )
+        .where(
+            OperatorAnganwadiAssignment.operator_id == operator_id,
+            MediaAsset.upload_status == "UPLOADED",
+            ProcessingJob.status.in_(["QUEUED", "FAILED"]),
+            ProcessingJob.attempts < max_retries,
+        )
+        .order_by(ProcessingJob.queued_at.asc())
+        .limit(limit)
+    )
+    media_ids = list(db.scalars(stmt).all())
+    for media_id in media_ids:
+        _schedule_background_processing(background_tasks, media_id)
+    return RetryJobsResponse(queued_count=len(media_ids))

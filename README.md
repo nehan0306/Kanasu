@@ -1,64 +1,62 @@
 # Kannada Anganwadi Literacy Assessment — Backend
 
-Python + FastAPI backend for the Kannada Anganwadi Literacy Assessment App.
+Python + FastAPI backend for the Kannada Anganwadi Literacy Assessment App (**Kanasu**).
 
-## Architecture Overview
+## Zero-Cost Architecture Overview
 - **API:** FastAPI (`/api/v1`, OpenAPI docs at `/docs` in non-production environments)
-- **Database:** PostgreSQL with SQLAlchemy 2.0 and Alembic migrations
-- **Async Processing:** Celery + RabbitMQ for deferred Kannada speech-to-text (STT) and evaluation
-- **Audio Storage:** Private S3-compatible object storage (PostgreSQL stores metadata/object keys only)
-- **Voice Integration:** Replaceable `SpeechService` and `EvaluationService` protocols under `app/voice/`
+- **Database & Job Tracking:** PostgreSQL (e.g. free **Neon** or **Supabase**) with SQLAlchemy 2.0 and Alembic migrations
+- **Async Voice Processing:** FastAPI `BackgroundTasks` backed by the PostgreSQL `processing_jobs` table + `POST /api/v1/jobs/retry-pending` (no RabbitMQ/Celery broker required)
+- **Audio Storage:** Private S3-compatible object storage (e.g. free **Cloudflare R2** or **Supabase Storage**; PostgreSQL stores metadata/object keys only)
+- **Auth:** Free **Google Sign-In** ID token verification with PostgreSQL operator allowlist + short-lived Bearer JWTs
+- **Voice Integration:** Replaceable `SpeechService` & `TextToSpeechService` protocols under `app/voice/` with **ElevenLabs** Scribe STT + TTS adapter
 
 ## Repository Layout
 ```text
 app/
-  main.py               # FastAPI app entrypoint & health checks
+  main.py               # FastAPI app entrypoint & production secret guard
   api/v1/routes/        # Versioned REST endpoints
   core/                 # Config, security, logging
   db/                   # SQLAlchemy base & session management
   models/               # ORM models
   schemas/              # Pydantic request/response schemas
   services/             # Domain & orchestration services
-  voice/                # SpeechService & EvaluationService protocols + adapters
-alembic/                # Database migrations
+  voice/                # SpeechService/TTS protocols + ElevenLabs & stub adapters
+  workers/              # In-process BackgroundTasks processor & DB retry sweeper
+alembic/                # Database migrations (0001-0005)
+scripts/                # Operator, directory, question bank & TTS audio CLIs
 tests/                  # Unit & API tests
 ```
 
-## Local Development
+## Local Development (No Docker Required)
 
-1. Copy `.env.example` to `.env` and adjust values if needed:
+1. Copy `.env.example` to `.env` and fill in your free PostgreSQL URL (`DATABASE_URL`), S3/R2 credentials, `GOOGLE_CLIENT_ID`, and `ELEVENLABS_API_KEY`:
    ```bash
    cp .env.example .env
    ```
-2. Start local backing services (PostgreSQL, RabbitMQ, MinIO):
-   ```bash
-   docker compose up -d
-   ```
-3. Install dependencies in a virtual environment:
+   *(Optional: if you prefer local PostgreSQL + MinIO instead of free cloud tiers, run `docker compose up -d`.)*
+2. Install dependencies in a virtual environment:
    ```bash
    python -m venv .venv
    # Windows PowerShell:
    .venv\Scripts\Activate.ps1
-   pip install -e ".[dev]"
+   pip install -r requirements.txt
    ```
-4. Run the API server:
-   ```bash
-   uvicorn app.main:app --reload
-   ```
-5. Run tests:
-   ```bash
-   pytest
-   ```
-
-## Google Sign-In Auth Setup (Free)
-1. In **Google Cloud Console** → **APIs & Services** → **Credentials**, create a free **OAuth 2.0 Client ID** (Web application client ID for backend `audience` verification, plus Android OAuth client ID linked to the Android app's SHA-1).
-2. Set `GOOGLE_CLIENT_ID` in `.env` to that Web Client ID.
 3. Run database migrations:
    ```bash
    alembic upgrade head
    ```
-4. Allowlist an operator's Google email:
+4. Seed demo data:
    ```bash
    python -m scripts.seed_operator --email operator@example.com --name "Demo Operator"
+   python -m scripts.seed_directory --operator-email operator@example.com
+   python -m scripts.seed_question_bank
    ```
-5. The Android app signs in with Google, sends `{"id_token": "..."}` to `POST /api/v1/auth/google`, and uses the returned `Bearer` access token on protected `/api/v1/*` routes.
+5. Run the API server:
+   ```bash
+   uvicorn app.main:app --reload
+   ```
+6. Run lint and tests:
+   ```bash
+   ruff check app tests scripts
+   pytest -v
+   ```

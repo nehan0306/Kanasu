@@ -23,7 +23,8 @@ from app.models.directory import (
 )
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
-from app.workers.tasks import process_media_asset_sync
+from app.models.response import ProcessingJob
+from app.workers.tasks import process_media_asset_sync, retry_pending_jobs_sync
 
 
 @pytest.fixture()
@@ -137,8 +138,8 @@ def test_idempotent_metadata_presigned_upload_and_async_evaluation(
         lambda object_key, expected_size_bytes: True,
     )
     monkeypatch.setattr(
-        "app.services.response_service._dispatch_celery_task",
-        lambda _media_id: None,
+        "app.services.response_service._schedule_background_processing",
+        lambda _bg, _media_id: None,
     )
     monkeypatch.setattr(
         "app.workers.tasks.download_audio_bytes",
@@ -270,8 +271,8 @@ def test_upload_before_metadata_still_evaluates_after_linking(
         lambda object_key, expected_size_bytes: True,
     )
     monkeypatch.setattr(
-        "app.services.response_service._dispatch_celery_task",
-        lambda _media_id: None,
+        "app.services.response_service._schedule_background_processing",
+        lambda _bg, _media_id: None,
     )
     monkeypatch.setattr(
         "app.workers.tasks.download_audio_bytes",
@@ -328,3 +329,98 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     assert eval_res.status_code == 200
     assert eval_res.json()["evaluation_status"] == "COMPLETED"
     assert eval_res.json()["transcript_kn"] == "ಕೆಂಪು"
+
+
+def test_retry_pending_jobs_recovers_failed_job_and_respects_max_retries(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers, session, questions = _setup_session(client, db_session)
+    q1_id = questions[0]["question_id"]
+    audio_bytes = b"audio-for-retry"
+    checksum = hashlib.sha256(audio_bytes).hexdigest()
+
+    scheduled: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        "app.services.response_service.create_presigned_upload_url",
+        lambda object_key, content_type: f"https://s3.local/{object_key}",
+    )
+    monkeypatch.setattr(
+        "app.services.response_service.verify_uploaded_object",
+        lambda object_key, expected_size_bytes: True,
+    )
+    monkeypatch.setattr(
+        "app.services.response_service._schedule_background_processing",
+        lambda _bg, media_id: scheduled.append(media_id),
+    )
+
+    init_res = client.post(
+        "/api/v1/media/upload-init",
+        headers=headers,
+        json={
+            "session_id": session["id"],
+            "question_id": q1_id,
+            "format": "audio/mp4",
+            "size_bytes": len(audio_bytes),
+            "checksum_sha256": checksum,
+            "duration_ms": 1200,
+        },
+    )
+    media_id = init_res.json()["media_id"]
+
+    resp = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers={**headers, "Idempotency-Key": "req-retry-1"},
+        json={
+            "question_id": q1_id,
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+            "media_asset_id": media_id,
+        },
+    )
+    response_id = resp.json()["id"]
+
+    assert (
+        client.post(
+            f"/api/v1/media/{media_id}/upload-complete",
+            headers=headers,
+            json={"checksum_sha256": checksum, "size_bytes": len(audio_bytes)},
+        ).status_code
+        == 200
+    )
+
+    # Simulate transient provider failure on attempt 1
+    def _fail_download(_object_key: str) -> bytes:
+        raise RuntimeError("transient S3 error")
+
+    monkeypatch.setattr("app.workers.tasks.download_audio_bytes", _fail_download)
+    with pytest.raises(RuntimeError):
+        process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+
+    job = db_session.query(ProcessingJob).filter_by(media_asset_id=uuid.UUID(media_id)).one()
+    assert job.status == "FAILED"
+    assert job.attempts == 1
+
+    # Endpoint finds and schedules the retryable failed job
+    scheduled.clear()
+    retry_res = client.post("/api/v1/jobs/retry-pending", headers=headers)
+    assert retry_res.status_code == 200
+    assert retry_res.json()["queued_count"] == 1
+    assert scheduled == [uuid.UUID(media_id)]
+
+    # Synchronous retry succeeds once storage recovers
+    monkeypatch.setattr("app.workers.tasks.download_audio_bytes", lambda _key: audio_bytes)
+    retried = retry_pending_jobs_sync(db=db_session)
+    assert retried == 1
+
+    eval_res = client.get(
+        f"/api/v1/assessment-responses/{response_id}/evaluation",
+        headers=headers,
+    )
+    assert eval_res.status_code == 200
+    assert eval_res.json()["evaluation_status"] == "COMPLETED"
+    assert eval_res.json()["transcript_kn"] == "ಕೆಂಪು"
+
+    # Completed jobs are no longer queued for retry
+    assert client.post("/api/v1/jobs/retry-pending", headers=headers).json()["queued_count"] == 0

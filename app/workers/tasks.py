@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.models.question_bank import Question
 from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
 from app.services.storage_service import download_audio_bytes
 from app.voice.factory import get_speech_service
 from app.voice.stub import evaluate_transcript_against_expected
-from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,7 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
 
         if job is not None:
             job.status = "COMPLETED"
+            job.last_error_code = None
             job.completed_at = datetime.now(timezone.utc)
         db.commit()
     except Exception as exc:
@@ -101,11 +102,49 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
         raise
 
 
-@celery_app.task(bind=True, max_retries=3, default_retry_delay=30)
-def process_media_asset(self, media_asset_id: str) -> None:
-    """Celery task wrapper for deferred Kannada STT and evaluation."""
+def process_media_asset_bg(media_asset_id: uuid.UUID) -> None:
+    """FastAPI BackgroundTasks entrypoint for deferred Kannada STT and evaluation."""
     with SessionLocal() as db:
         try:
-            process_media_asset_sync(db=db, media_asset_id=uuid.UUID(media_asset_id))
-        except Exception as exc:
-            raise self.retry(exc=exc)
+            process_media_asset_sync(db=db, media_asset_id=media_asset_id)
+        except Exception:
+            # Failure state and error code are already persisted on ProcessingJob/AssessmentResponse.
+            pass
+
+
+def find_retryable_media_ids(
+    db: Session,
+    max_retries: int | None = None,
+    limit: int = 20,
+) -> list[uuid.UUID]:
+    """Return uploaded MediaAsset IDs with QUEUED or retryable FAILED ProcessingJobs."""
+    limit_retries = max_retries if max_retries is not None else get_settings().job_max_retries
+    stmt = (
+        select(ProcessingJob.media_asset_id)
+        .join(MediaAsset, MediaAsset.id == ProcessingJob.media_asset_id)
+        .where(
+            MediaAsset.upload_status == "UPLOADED",
+            ProcessingJob.status.in_(["QUEUED", "FAILED"]),
+            ProcessingJob.attempts < limit_retries,
+        )
+        .order_by(ProcessingJob.queued_at.asc())
+        .limit(limit)
+    )
+    return list(db.scalars(stmt).all())
+
+
+def retry_pending_jobs_sync(
+    db: Session,
+    max_retries: int | None = None,
+    limit: int = 20,
+) -> int:
+    """Synchronously sweep and retry pending/failed voice processing jobs."""
+    media_ids = find_retryable_media_ids(db=db, max_retries=max_retries, limit=limit)
+    processed = 0
+    for media_id in media_ids:
+        try:
+            process_media_asset_sync(db=db, media_asset_id=media_id)
+            processed += 1
+        except Exception:
+            continue
+    return processed
