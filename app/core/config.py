@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-in-local-env"
     access_token_expire_minutes: int = 30
     algorithm: str = "HS256"
+    google_client_id: str = ""
 
     database_url: str = "postgresql+psycopg://anganwadi:anganwadi@localhost:5432/anganwadi_db"
 

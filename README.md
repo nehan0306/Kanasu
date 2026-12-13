@@ -49,3 +49,16 @@ tests/                  # Unit & API tests
    ```bash
    pytest
    ```
+
+## Google Sign-In Auth Setup (Free)
+1. In **Google Cloud Console** → **APIs & Services** → **Credentials**, create a free **OAuth 2.0 Client ID** (Web application client ID for backend `audience` verification, plus Android OAuth client ID linked to the Android app's SHA-1).
+2. Set `GOOGLE_CLIENT_ID` in `.env` to that Web Client ID.
+3. Run database migrations:
+   ```bash
+   alembic upgrade head
+   ```
+4. Allowlist an operator's Google email:
+   ```bash
+   python -m scripts.seed_operator --email operator@example.com --name "Demo Operator"
+   ```
+5. The Android app signs in with Google, sends `{"id_token": "..."}` to `POST /api/v1/auth/google`, and uses the returned `Bearer` access token on protected `/api/v1/*` routes.
