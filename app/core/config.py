@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     s3_region: str = "ap-south-1"
 
     voice_provider: str = "stub"
+    min_eligible_children: int = 5
+    scoring_version: str = "v1.0"
 
     model_config = SettingsConfigDict(
         env_file=".env",
