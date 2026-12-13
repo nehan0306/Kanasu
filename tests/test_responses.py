@@ -1,0 +1,235 @@
+import hashlib
+import uuid
+from collections.abc import Generator
+from datetime import date, datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.security import create_access_token
+from app.db.base import Base
+from app.db.session import get_db
+from app.main import app
+from app.models.directory import (
+    Anganwadi,
+    Child,
+    ChildTeacherAssignment,
+    OperatorAnganwadiAssignment,
+    Teacher,
+    TeacherAnganwadiAssignment,
+)
+from app.models.operator import Operator
+from app.models.question_bank import Question, QuestionBankVersion
+from app.workers.tasks import process_media_asset_sync
+
+
+@pytest.fixture()
+def db_session() -> Generator[Session, None, None]:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, class_=Session)
+    Base.metadata.create_all(bind=engine)
+    session = TestingSessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+        Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture()
+def client(db_session: Session) -> Generator[TestClient, None, None]:
+    def _override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+def _setup_session(client: TestClient, db_session: Session):
+    today = date.today()
+    op = Operator(email="op@example.com", is_active=True)
+    awc = Anganwadi(code="AWC-01", name="Centre 01", is_active=True)
+    teacher = Teacher(external_code="T1", display_name="Teacher One", is_active=True)
+    child = Child(external_code="C1", display_name="Child One", is_active=True)
+    bank = QuestionBankVersion(
+        bank_key="COMMON_LITERACY",
+        version_label="v1",
+        status="PUBLISHED",
+        published_at=datetime.now(timezone.utc),
+    )
+    db_session.add_all([op, awc, teacher, child, bank])
+    db_session.flush()
+
+    db_session.add_all(
+        [
+            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=awc.id),
+            TeacherAnganwadiAssignment(teacher_id=teacher.id, anganwadi_id=awc.id, start_date=today),
+            ChildTeacherAssignment(child_id=child.id, teacher_id=teacher.id, start_date=today),
+            Question(
+                bank_version_id=bank.id,
+                question_code="Q-1",
+                sequence_no=1,
+                topic="colours",
+                difficulty_level="EASY",
+                prompt_kn="ಬಣ್ಣ ಯಾವುದು?",
+                answer_type="SPOKEN_WORD",
+                expected_answers_json={"accepted": ["ಕೆಂಪು"]},
+                prompt_audio_asset_key="prompts/v1/q_1.m4a",
+            ),
+            Question(
+                bank_version_id=bank.id,
+                question_code="Q-2",
+                sequence_no=2,
+                topic="shapes",
+                difficulty_level="EASY",
+                prompt_kn="ಆಕಾರ ಯಾವುದು?",
+                answer_type="SPOKEN_WORD",
+                expected_answers_json={"accepted": ["ವೃತ್ತ"]},
+                prompt_audio_asset_key="prompts/v1/q_2.m4a",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    headers = {"Authorization": f"Bearer {create_access_token(subject=str(op.id))}"}
+    cycle = client.post(
+        "/api/v1/assessment-cycles",
+        headers=headers,
+        json={"anganwadi_id": str(awc.id), "teacher_id": str(teacher.id), "child_id": str(child.id)},
+    ).json()
+    session = client.post(
+        f"/api/v1/assessment-cycles/{cycle['id']}/sessions",
+        headers=headers,
+        json={"stage": "PRE"},
+    ).json()
+    questions = client.get(
+        f"/api/v1/assessment-cycles/{cycle['id']}/sessions/PRE/questions",
+        headers=headers,
+    ).json()
+    return headers, session, questions
+
+
+def test_idempotent_metadata_presigned_upload_and_async_evaluation(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers, session, questions = _setup_session(client, db_session)
+    q1_id = questions[0]["question_id"]
+    audio_bytes = b"fake-m4a-audio-bytes"
+    checksum = hashlib.sha256(audio_bytes).hexdigest()
+
+    monkeypatch.setattr(
+        "app.services.response_service.create_presigned_upload_url",
+        lambda object_key, content_type: f"https://s3.local/{object_key}",
+    )
+    monkeypatch.setattr(
+        "app.services.response_service._dispatch_celery_task",
+        lambda _media_id: None,
+    )
+    monkeypatch.setattr(
+        "app.workers.tasks.download_audio_bytes",
+        lambda _object_key: audio_bytes,
+    )
+
+    init_res = client.post(
+        "/api/v1/media/upload-init",
+        headers=headers,
+        json={
+            "session_id": session["id"],
+            "question_id": q1_id,
+            "format": "audio/mp4",
+            "size_bytes": len(audio_bytes),
+            "checksum_sha256": checksum,
+            "duration_ms": 1500,
+        },
+    )
+    assert init_res.status_code == 200
+    media_id = init_res.json()["media_id"]
+    assert init_res.json()["upload_url"].startswith("https://s3.local/")
+
+    # Idempotent response metadata submission
+    idem_headers = {**headers, "Idempotency-Key": "req-001"}
+    r1 = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers=idem_headers,
+        json={
+            "question_id": q1_id,
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+            "media_asset_id": media_id,
+            "duration_ms": 1500,
+            "checksum_sha256": checksum,
+        },
+    )
+    r2 = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers=idem_headers,
+        json={
+            "question_id": q1_id,
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+            "media_asset_id": media_id,
+            "duration_ms": 1500,
+            "checksum_sha256": checksum,
+        },
+    )
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r1.json()["id"] == r2.json()["id"]
+
+    # Checksum mismatch is rejected on upload-complete
+    bad_complete = client.post(
+        f"/api/v1/media/{media_id}/upload-complete",
+        headers=headers,
+        json={"checksum_sha256": "0" * 64, "size_bytes": len(audio_bytes)},
+    )
+    assert bad_complete.status_code == 400
+
+    # Valid upload-complete marks UPLOADED while evaluation remains PENDING
+    ok_complete = client.post(
+        f"/api/v1/media/{media_id}/upload-complete",
+        headers=headers,
+        json={"checksum_sha256": checksum, "size_bytes": len(audio_bytes)},
+    )
+    assert ok_complete.status_code == 200
+    assert ok_complete.json()["upload_status"] == "UPLOADED"
+    assert ok_complete.json()["evaluation_status"] == "PENDING"
+
+    # Run background worker task synchronously to verify STT + evaluation
+    process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+
+    status_res = client.get(f"/api/v1/media/{media_id}/status", headers=headers)
+    assert status_res.status_code == 200
+    assert status_res.json()["upload_status"] == "UPLOADED"
+    assert status_res.json()["evaluation_status"] == "COMPLETED"
+
+    eval_res = client.get(
+        f"/api/v1/assessment-responses/{r1.json()['id']}/evaluation",
+        headers=headers,
+    )
+    assert eval_res.status_code == 200
+    assert eval_res.json()["evaluation_status"] == "COMPLETED"
+    assert eval_res.json()["transcript_kn"] == "ಕೆಂಪು"
+
+    # Strict completion fails while Q2 is unanswered and allow_exceptions=False
+    strict_complete = client.post(
+        f"/api/v1/sessions/{session['id']}/complete",
+        headers=headers,
+        json={"allow_exceptions": False},
+    )
+    assert strict_complete.status_code == 409
+
+    # Next question advances to Q2
+    next_q = client.get(f"/api/v1/sessions/{session['id']}/questions/next", headers=headers)
+    assert next_q.status_code == 200
+    assert next_q.json()["question_id"] == questions[1]["question_id"]
