@@ -26,11 +26,10 @@ from app.schemas.assessment import (
     SessionQuestionDto,
 )
 from app.services.directory_service import (
-    DirectoryAccessDeniedError,
-    DirectoryNotFoundError,
     verify_operator_anganwadi_access,
 )
 from app.services.question_bank_service import get_active_question_bank_version
+from app.services.storage_service import create_presigned_download_url
 
 DEFAULT_SESSION_QUESTION_COUNT = 8
 SELECTION_ALGORITHM_VERSION = "v1"
@@ -60,6 +59,14 @@ def _is_active_on(
         model_cls.start_date <= on_date,
         or_(model_cls.end_date.is_(None), model_cls.end_date >= on_date),
     )
+
+
+def _resolve_prompt_audio_url(asset_key: str | None) -> str | None:
+    if not asset_key:
+        return None
+    if asset_key.startswith(("http://", "https://")):
+        return asset_key
+    return create_presigned_download_url(object_key=asset_key)
 
 
 def _cycle_to_dto(db: Session, cycle: AssessmentCycle) -> AssessmentCycleDto:
@@ -314,7 +321,7 @@ def get_session_questions(
             sequence_no=sq.sequence_no,
             question_count=total,
             prompt_kn=question.prompt_kn,
-            prompt_audio_url=question.prompt_audio_asset_key,
+            prompt_audio_url=_resolve_prompt_audio_url(question.prompt_audio_asset_key),
         )
         for sq, question in rows
     ]
@@ -365,7 +372,7 @@ def get_next_session_question(
         sequence_no=sq.sequence_no,
         question_count=len(rows),
         prompt_kn=question.prompt_kn,
-        prompt_audio_url=question.prompt_audio_asset_key,
+        prompt_audio_url=_resolve_prompt_audio_url(question.prompt_audio_asset_key),
     )
 
 

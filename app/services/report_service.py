@@ -17,6 +17,7 @@ from app.models.directory import (
     Child,
     OperatorAnganwadiAssignment,
     Teacher,
+    TeacherAnganwadiAssignment,
 )
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse
@@ -193,13 +194,7 @@ def _build_teacher_report(
     started_count = len(cycles)
     completed_cycles = [c for c in cycles if c.status == "COMPLETED"]
 
-    pre_scores: list[float] = []
-    post_scores: list[float] = []
-    improvements: list[float] = []
-    improved_count = 0
-    unchanged_count = 0
-    declined_count = 0
-    eligible_child_ids: set[uuid.UUID] = set()
+    latest_paired_by_child: dict[uuid.UUID, tuple[datetime, float, float, float]] = {}
 
     total_questions = 0
     total_missing = 0
@@ -217,18 +212,33 @@ def _build_teacher_report(
             and result.post_score is not None
             and result.improvement is not None
         ):
-            eligible_child_ids.add(cycle.child_id)
-            pre_scores.append(result.pre_score)
-            post_scores.append(result.post_score)
-            improvements.append(result.improvement)
-            if result.improvement > 0:
-                improved_count += 1
-            elif result.improvement < 0:
-                declined_count += 1
-            else:
-                unchanged_count += 1
+            existing = latest_paired_by_child.get(cycle.child_id)
+            if existing is None or cycle.created_at >= existing[0]:
+                latest_paired_by_child[cycle.child_id] = (
+                    cycle.created_at,
+                    result.pre_score,
+                    result.post_score,
+                    result.improvement,
+                )
 
-    eligible_count = len(eligible_child_ids)
+    pre_scores: list[float] = []
+    post_scores: list[float] = []
+    improvements: list[float] = []
+    improved_count = 0
+    unchanged_count = 0
+    declined_count = 0
+    for _created_at, pre_s, post_s, imp_s in latest_paired_by_child.values():
+        pre_scores.append(pre_s)
+        post_scores.append(post_s)
+        improvements.append(imp_s)
+        if imp_s > 0:
+            improved_count += 1
+        elif imp_s < 0:
+            declined_count += 1
+        else:
+            unchanged_count += 1
+
+    eligible_count = len(latest_paired_by_child)
     completion_rate = round(len(completed_cycles) / started_count, 4) if started_count else 0.0
     data_quality = TeacherDataQualityDto(
         missing_response_rate=round(total_missing / total_questions, 4) if total_questions else 0.0,
@@ -385,9 +395,32 @@ def get_teacher_report(
     if teacher is None:
         raise DirectoryNotFoundError("Teacher not found.")
 
+    period_label, _ = _period_cutoff(period)
     rankings = list_teacher_rankings(db=db, operator_id=operator_id, period=period)
     for report in rankings:
         if report.teacher_id == teacher_id:
             return report
 
-    raise DirectoryAccessDeniedError("No authorized assessment data found for this teacher.")
+    # If the teacher has no cycles in this period, check if the operator is still authorized for them.
+    authorized_anganwadi_id = db.scalar(
+        select(TeacherAnganwadiAssignment.anganwadi_id)
+        .join(
+            OperatorAnganwadiAssignment,
+            OperatorAnganwadiAssignment.anganwadi_id == TeacherAnganwadiAssignment.anganwadi_id,
+        )
+        .where(
+            TeacherAnganwadiAssignment.teacher_id == teacher_id,
+            OperatorAnganwadiAssignment.operator_id == operator_id,
+        )
+        .limit(1)
+    )
+    if authorized_anganwadi_id is None:
+        raise DirectoryAccessDeniedError("Operator is not authorized for this teacher.")
+
+    return _build_teacher_report(
+        db=db,
+        teacher_id=teacher_id,
+        anganwadi_id=authorized_anganwadi_id,
+        cycles=[],
+        period_label=period_label,
+    )

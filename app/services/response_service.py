@@ -22,7 +22,11 @@ from app.schemas.response import (
 )
 from app.services.assessment_service import AssessmentConflictError, AssessmentNotFoundError
 from app.services.directory_service import verify_operator_anganwadi_access
-from app.services.storage_service import create_presigned_upload_url, upload_audio_bytes
+from app.services.storage_service import (
+    create_presigned_upload_url,
+    upload_audio_bytes,
+    verify_uploaded_object,
+)
 from app.workers.tasks import process_media_asset
 
 
@@ -116,6 +120,10 @@ def submit_response_metadata(
             )
         )
         if existing_by_key is not None:
+            if existing_by_key.question_id != request.question_id:
+                raise AssessmentConflictError(
+                    "Idempotency-Key was already used for a different question in this session."
+                )
             linked_media = db.scalar(
                 select(MediaAsset).where(MediaAsset.response_id == existing_by_key.id)
             )
@@ -155,14 +163,23 @@ def submit_response_metadata(
             response.idempotency_key = idempotency_key
 
     upload_status: str | None = None
+    media_to_dispatch: uuid.UUID | None = None
     if request.media_asset_id is not None:
         media = db.get(MediaAsset, request.media_asset_id)
         if media is None or media.session_id != session.id or media.question_id != request.question_id:
             raise ResponseValidationError("Referenced media_asset_id does not match session/question.")
         media.response_id = response.id
         upload_status = media.upload_status
+        if media.upload_status == "UPLOADED" and response.evaluation_status == "PENDING":
+            job = _enqueue_processing_job(db, media)
+            if job.status == "COMPLETED":
+                job.status = "QUEUED"
+                job.completed_at = None
+            media_to_dispatch = media.id
 
     db.commit()
+    if media_to_dispatch is not None:
+        _dispatch_celery_task(media_to_dispatch)
     db.refresh(response)
     return SubmitResponseDto(
         id=response.id,
@@ -199,6 +216,10 @@ def submit_response_multipart(
             )
         )
         if existing_by_key is not None:
+            if existing_by_key.question_id != question_id:
+                raise AssessmentConflictError(
+                    "Idempotency-Key was already used for a different question in this session."
+                )
             linked_media = db.scalar(
                 select(MediaAsset).where(MediaAsset.response_id == existing_by_key.id)
             )
@@ -323,6 +344,9 @@ def complete_media_upload(
         or media.size_bytes != request.size_bytes
     ):
         raise ResponseValidationError("Uploaded media checksum or size does not match initialized metadata.")
+
+    if not verify_uploaded_object(media.object_key, request.size_bytes):
+        raise ResponseValidationError("Uploaded audio object not found in storage or size mismatch.")
 
     if media.upload_status != "UPLOADED":
         media.upload_status = "UPLOADED"

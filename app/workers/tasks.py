@@ -17,6 +17,19 @@ from app.workers.celery_app import celery_app
 logger = logging.getLogger(__name__)
 
 
+def _extension_for_mime(content_type: str) -> str:
+    mime = content_type.split(";", 1)[0].strip().lower()
+    return {
+        "audio/mp4": "m4a",
+        "audio/m4a": "m4a",
+        "audio/mpeg": "mp3",
+        "audio/wav": "wav",
+        "audio/x-wav": "wav",
+        "audio/ogg": "ogg",
+        "audio/webm": "webm",
+    }.get(mime, "bin")
+
+
 def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
     """Run Kannada STT and server-side evaluation for an uploaded MediaAsset."""
     media = db.get(MediaAsset, media_asset_id)
@@ -37,14 +50,30 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
         db.commit()
 
     response = db.get(AssessmentResponse, media.response_id) if media.response_id else None
+    if response is None:
+        response = db.scalar(
+            select(AssessmentResponse).where(
+                AssessmentResponse.session_id == media.session_id,
+                AssessmentResponse.question_id == media.question_id,
+            )
+        )
+        if response is not None:
+            media.response_id = response.id
     if response is not None:
         response.evaluation_status = "PROCESSING"
-        db.commit()
+    db.commit()
 
     try:
         audio_bytes = download_audio_bytes(media.object_key)
         speech_service = get_speech_service()
-        transcript_result = asyncio.run(speech_service.transcribe_kn(audio_bytes))
+        ext = _extension_for_mime(media.format)
+        transcript_result = asyncio.run(
+            speech_service.transcribe_kn(
+                audio_bytes,
+                filename=f"recording.{ext}",
+                content_type=media.format,
+            )
+        )
 
         question = db.get(Question, media.question_id)
         if response is not None and question is not None:

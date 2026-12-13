@@ -133,6 +133,10 @@ def test_idempotent_metadata_presigned_upload_and_async_evaluation(
         lambda object_key, content_type: f"https://s3.local/{object_key}",
     )
     monkeypatch.setattr(
+        "app.services.response_service.verify_uploaded_object",
+        lambda object_key, expected_size_bytes: True,
+    )
+    monkeypatch.setattr(
         "app.services.response_service._dispatch_celery_task",
         lambda _media_id: None,
     )
@@ -187,6 +191,18 @@ def test_idempotent_metadata_presigned_upload_and_async_evaluation(
     assert r2.status_code == 200
     assert r1.json()["id"] == r2.json()["id"]
 
+    # Reusing the same Idempotency-Key for a different question returns 409 Conflict
+    conflict_res = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers=idem_headers,
+        json={
+            "question_id": questions[1]["question_id"],
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+        },
+    )
+    assert conflict_res.status_code == 409
+
     # Checksum mismatch is rejected on upload-complete
     bad_complete = client.post(
         f"/api/v1/media/{media_id}/upload-complete",
@@ -233,3 +249,82 @@ def test_idempotent_metadata_presigned_upload_and_async_evaluation(
     next_q = client.get(f"/api/v1/sessions/{session['id']}/questions/next", headers=headers)
     assert next_q.status_code == 200
     assert next_q.json()["question_id"] == questions[1]["question_id"]
+
+
+def test_upload_before_metadata_still_evaluates_after_linking(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers, session, questions = _setup_session(client, db_session)
+    q1_id = questions[0]["question_id"]
+    audio_bytes = b"audio-uploaded-first"
+    checksum = hashlib.sha256(audio_bytes).hexdigest()
+
+    monkeypatch.setattr(
+        "app.services.response_service.create_presigned_upload_url",
+        lambda object_key, content_type: f"https://s3.local/{object_key}",
+    )
+    monkeypatch.setattr(
+        "app.services.response_service.verify_uploaded_object",
+        lambda object_key, expected_size_bytes: True,
+    )
+    monkeypatch.setattr(
+        "app.services.response_service._dispatch_celery_task",
+        lambda _media_id: None,
+    )
+    monkeypatch.setattr(
+        "app.workers.tasks.download_audio_bytes",
+        lambda _object_key: audio_bytes,
+    )
+
+    init_res = client.post(
+        "/api/v1/media/upload-init",
+        headers=headers,
+        json={
+            "session_id": session["id"],
+            "question_id": q1_id,
+            "format": "audio/wav",
+            "size_bytes": len(audio_bytes),
+            "checksum_sha256": checksum,
+            "duration_ms": 1000,
+        },
+    )
+    media_id = init_res.json()["media_id"]
+
+    # Complete upload BEFORE submitting response metadata
+    assert (
+        client.post(
+            f"/api/v1/media/{media_id}/upload-complete",
+            headers=headers,
+            json={"checksum_sha256": checksum, "size_bytes": len(audio_bytes)},
+        ).status_code
+        == 200
+    )
+
+    # Worker runs before metadata exists, then metadata arrives and re-queues
+    process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+
+    resp = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers={**headers, "Idempotency-Key": "req-after-upload"},
+        json={
+            "question_id": q1_id,
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+            "media_asset_id": media_id,
+        },
+    )
+    assert resp.status_code == 200
+    response_id = resp.json()["id"]
+
+    # Worker runs again and updates the newly linked AssessmentResponse
+    process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+
+    eval_res = client.get(
+        f"/api/v1/assessment-responses/{response_id}/evaluation",
+        headers=headers,
+    )
+    assert eval_res.status_code == 200
+    assert eval_res.json()["evaluation_status"] == "COMPLETED"
+    assert eval_res.json()["transcript_kn"] == "ಕೆಂಪು"

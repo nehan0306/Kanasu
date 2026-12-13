@@ -8,6 +8,12 @@ from app.core.logging import configure_logging
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
+    if settings.app_env == "production" and (
+        len(settings.secret_key) < 32 or "change-me" in settings.secret_key
+    ):
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 characters and not a default placeholder in production."
+        )
     configure_logging(debug=settings.debug)
 
     docs_url = None if settings.app_env == "production" else "/docs"

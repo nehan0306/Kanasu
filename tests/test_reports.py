@@ -223,3 +223,18 @@ def test_child_results_and_teacher_rankings_eligibility(
     detail_res = client.get(f"/api/v1/reports/teachers/{t_high.id}", headers=headers)
     assert detail_res.status_code == 200
     assert detail_res.json()["rank"] == 1
+
+    # Authorized teacher with zero cycles in period returns 200 (ineligible), not 403
+    t_zero = Teacher(external_code="T3", display_name="Zero Cycle Teacher", is_active=True)
+    db_session.add(t_zero)
+    db_session.flush()
+    db_session.add(
+        TeacherAnganwadiAssignment(teacher_id=t_zero.id, anganwadi_id=awc.id, start_date=today)
+    )
+    db_session.commit()
+
+    zero_res = client.get(f"/api/v1/reports/teachers/{t_zero.id}", headers=headers)
+    assert zero_res.status_code == 200
+    assert zero_res.json()["eligible"] is False
+    assert zero_res.json()["rank"] is None
+    assert zero_res.json()["eligible_child_count"] == 0

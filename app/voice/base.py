@@ -32,7 +32,12 @@ class EvaluationResult:
 class SpeechService(Protocol):
     """Provider-neutral interface for Kannada speech-to-text transcription."""
 
-    async def transcribe_kn(self, audio_bytes: bytes) -> TranscriptResult:
+    async def transcribe_kn(
+        self,
+        audio_bytes: bytes,
+        filename: str = "recording.m4a",
+        content_type: str = "audio/mp4",
+    ) -> TranscriptResult:
         """Transcribe a saved Kannada recording in a background worker."""
         ...
 

@@ -174,6 +174,7 @@ def test_cycle_validates_assignments_and_pre_post_use_disjoint_questions(
     pre_q_list = pre_questions.json()
     assert len(pre_q_list) == 8
     assert [q["sequence_no"] for q in pre_q_list] == list(range(1, 9))
+    assert pre_q_list[0]["prompt_audio_url"].startswith(("http://", "https://"))
 
     next_q = client.get(f"/api/v1/sessions/{pre_session['id']}/questions/next", headers=headers)
     assert next_q.status_code == 200

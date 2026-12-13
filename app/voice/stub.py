@@ -4,7 +4,13 @@ from app.voice.base import EvaluationResult, TranscriptResult
 class StubSpeechService:
     """Development/CI stub for Kannada speech-to-text transcription."""
 
-    async def transcribe_kn(self, audio_bytes: bytes) -> TranscriptResult:
+    async def transcribe_kn(
+        self,
+        audio_bytes: bytes,
+        filename: str = "recording.m4a",
+        content_type: str = "audio/mp4",
+    ) -> TranscriptResult:
+        _ = (filename, content_type)
         if not audio_bytes:
             return TranscriptResult(transcript_kn="", confidence=0.0, provider="stub")
         return TranscriptResult(

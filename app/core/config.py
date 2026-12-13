@@ -1,4 +1,5 @@
 from functools import lru_cache
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +11,7 @@ class Settings(BaseSettings):
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
 
-    secret_key: str = "change-me-in-local-env"
+    secret_key: str = "local-dev-secret-key-change-me-32bytes-min"
     access_token_expire_minutes: int = 30
     algorithm: str = "HS256"
     google_client_id: str = ""
