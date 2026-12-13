@@ -2,6 +2,14 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+class VoiceConfigurationError(Exception):
+    """Raised when required voice provider configuration (API key, voice ID) is missing."""
+
+
+class VoiceProviderError(Exception):
+    """Raised when the external voice provider fails or times out."""
+
+
 @dataclass(frozen=True)
 class TranscriptResult:
     """Result returned by a Kannada speech-to-text provider."""
@@ -26,6 +34,14 @@ class SpeechService(Protocol):
 
     async def transcribe_kn(self, audio_bytes: bytes) -> TranscriptResult:
         """Transcribe a saved Kannada recording in a background worker."""
+        ...
+
+
+class TextToSpeechService(Protocol):
+    """Provider-neutral interface for pre-generating Kannada prompt audio."""
+
+    async def synthesize_kn(self, text_kn: str) -> bytes:
+        """Generate Kannada prompt audio bytes for offline caching."""
         ...
 
 

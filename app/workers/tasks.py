@@ -10,7 +10,8 @@ from app.db.session import SessionLocal
 from app.models.question_bank import Question
 from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
 from app.services.storage_service import download_audio_bytes
-from app.voice.stub import StubSpeechService, evaluate_transcript_against_expected
+from app.voice.factory import get_speech_service
+from app.voice.stub import evaluate_transcript_against_expected
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
 
     try:
         audio_bytes = download_audio_bytes(media.object_key)
-        speech_service = StubSpeechService()
+        speech_service = get_speech_service()
         transcript_result = asyncio.run(speech_service.transcribe_kn(audio_bytes))
 
         question = db.get(Question, media.question_id)
