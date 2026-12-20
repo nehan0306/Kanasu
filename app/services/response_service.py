@@ -11,7 +11,6 @@ from app.models.assessment import (
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import OperatorAnganwadiAssignment
 from app.models.question_bank import Question
 from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
 from app.schemas.response import (
@@ -25,7 +24,10 @@ from app.schemas.response import (
     SubmitResponseMetadataRequest,
 )
 from app.services.assessment_service import AssessmentConflictError, AssessmentNotFoundError
-from app.services.directory_service import verify_operator_anganwadi_access
+from app.services.directory_service import (
+    get_operator_scoped_anganwadi_ids,
+    verify_operator_anganwadi_access,
+)
 from app.services.storage_service import (
     create_presigned_upload_url,
     upload_audio_bytes,
@@ -426,17 +428,13 @@ def retry_pending_operator_jobs(
 ) -> RetryJobsResponse:
     """Schedule retries for QUEUED or FAILED voice jobs within the operator's authorized centres."""
     max_retries = get_settings().job_max_retries
+    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
     stmt = (
         select(ProcessingJob.media_asset_id)
         .join(MediaAsset, MediaAsset.id == ProcessingJob.media_asset_id)
         .join(AssessmentSession, AssessmentSession.id == MediaAsset.session_id)
         .join(AssessmentCycle, AssessmentCycle.id == AssessmentSession.cycle_id)
-        .join(
-            OperatorAnganwadiAssignment,
-            OperatorAnganwadiAssignment.anganwadi_id == AssessmentCycle.anganwadi_id,
-        )
         .where(
-            OperatorAnganwadiAssignment.operator_id == operator_id,
             MediaAsset.upload_status == "UPLOADED",
             ProcessingJob.status.in_(["QUEUED", "FAILED"]),
             ProcessingJob.attempts < max_retries,
@@ -444,6 +442,8 @@ def retry_pending_operator_jobs(
         .order_by(ProcessingJob.queued_at.asc())
         .limit(limit)
     )
+    if scoped_ids is not None:
+        stmt = stmt.where(AssessmentCycle.anganwadi_id.in_(scoped_ids))
     media_ids = list(db.scalars(stmt).all())
     for media_id in media_ids:
         _schedule_background_processing(background_tasks, media_id)

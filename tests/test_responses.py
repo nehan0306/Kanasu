@@ -24,6 +24,7 @@ from app.models.directory import (
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import ProcessingJob
+from app.voice.stub import StubSpeechService
 from app.workers.tasks import process_media_asset_sync, retry_pending_jobs_sync
 
 
@@ -45,10 +46,14 @@ def db_session() -> Generator[Session, None, None]:
 
 
 @pytest.fixture()
-def client(db_session: Session) -> Generator[TestClient, None, None]:
+def client(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient, None, None]:
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
+    monkeypatch.setattr("app.workers.tasks.get_speech_service", lambda: StubSpeechService())
     app.dependency_overrides[get_db] = _override_get_db
     with TestClient(app) as test_client:
         yield test_client

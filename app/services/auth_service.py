@@ -10,12 +10,13 @@ from app.schemas.auth import TokenResponse
 
 
 class OperatorNotAuthorizedError(Exception):
-    """Raised when a Google account is not an active allowlisted operator."""
+    """Raised when an operator account has been deactivated."""
 
 
 def authenticate_google_operator(db: Session, raw_id_token: str) -> TokenResponse:
-    """Verify Google ID token, check operator allowlist, and issue a Bearer JWT."""
+    """Verify Google ID token, auto-provision operator if new, and issue a Bearer JWT."""
     identity = verify_google_id_token(raw_id_token)
+    now = datetime.now(timezone.utc)
 
     operator = db.scalar(
         select(Operator).where(Operator.google_sub == identity.sub)
@@ -25,15 +26,26 @@ def authenticate_google_operator(db: Session, raw_id_token: str) -> TokenRespons
             select(Operator).where(Operator.email == identity.email)
         )
 
-    if operator is None or not operator.is_active:
-        raise OperatorNotAuthorizedError("Operator account is not authorized or is inactive.")
-
-    if operator.google_sub is None:
-        operator.google_sub = identity.sub
-    if operator.display_name is None and identity.name:
-        operator.display_name = identity.name
-    operator.last_login_at = datetime.now(timezone.utc)
-    db.commit()
+    if operator is None:
+        operator = Operator(
+            email=identity.email,
+            google_sub=identity.sub,
+            display_name=identity.name,
+            is_active=True,
+            last_login_at=now,
+        )
+        db.add(operator)
+        db.commit()
+        db.refresh(operator)
+    else:
+        if not operator.is_active:
+            raise OperatorNotAuthorizedError("Operator account is inactive.")
+        if operator.google_sub is None:
+            operator.google_sub = identity.sub
+        if operator.display_name is None and identity.name:
+            operator.display_name = identity.name
+        operator.last_login_at = now
+        db.commit()
 
     settings = get_settings()
     token = create_access_token(subject=str(operator.id))

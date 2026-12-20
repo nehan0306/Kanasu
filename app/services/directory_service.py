@@ -27,11 +27,29 @@ def _today_utc() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def _is_active_on(model_cls: type[TeacherAnganwadiAssignment] | type[ChildTeacherAssignment], on_date: date):
+def _is_active_on(
+    model_cls: type[TeacherAnganwadiAssignment] | type[ChildTeacherAssignment],
+    on_date: date,
+):
     return and_(
         model_cls.start_date <= on_date,
         or_(model_cls.end_date.is_(None), model_cls.end_date >= on_date),
     )
+
+
+def get_operator_scoped_anganwadi_ids(
+    db: Session,
+    operator_id: uuid.UUID,
+) -> list[uuid.UUID] | None:
+    """Return assigned Anganwadi IDs if scoped, or None when operator has unrestricted access."""
+    assigned_ids = list(
+        db.scalars(
+            select(OperatorAnganwadiAssignment.anganwadi_id).where(
+                OperatorAnganwadiAssignment.operator_id == operator_id
+            )
+        ).all()
+    )
+    return assigned_ids if assigned_ids else None
 
 
 def list_operator_anganwadis(
@@ -40,14 +58,10 @@ def list_operator_anganwadis(
     include_inactive: bool = False,
 ) -> list[AnganwadiDto]:
     """Return Anganwadis the operator is authorized to access."""
-    stmt = (
-        select(Anganwadi)
-        .join(
-            OperatorAnganwadiAssignment,
-            OperatorAnganwadiAssignment.anganwadi_id == Anganwadi.id,
-        )
-        .where(OperatorAnganwadiAssignment.operator_id == operator_id)
-    )
+    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
+    stmt = select(Anganwadi)
+    if scoped_ids is not None:
+        stmt = stmt.where(Anganwadi.id.in_(scoped_ids))
     if not include_inactive:
         stmt = stmt.where(Anganwadi.is_active.is_(True))
     stmt = stmt.order_by(Anganwadi.name)
@@ -60,18 +74,13 @@ def verify_operator_anganwadi_access(
     operator_id: uuid.UUID,
     anganwadi_id: uuid.UUID,
 ) -> Anganwadi:
-    """Ensure the Anganwadi exists and the operator is assigned to it."""
+    """Ensure the Anganwadi exists and the operator is allowed to access it."""
     anganwadi = db.get(Anganwadi, anganwadi_id)
     if anganwadi is None:
         raise DirectoryNotFoundError("Anganwadi not found.")
 
-    allowed = db.scalar(
-        select(OperatorAnganwadiAssignment.id).where(
-            OperatorAnganwadiAssignment.operator_id == operator_id,
-            OperatorAnganwadiAssignment.anganwadi_id == anganwadi_id,
-        )
-    )
-    if allowed is None:
+    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
+    if scoped_ids is not None and anganwadi_id not in scoped_ids:
         raise DirectoryAccessDeniedError("Operator is not authorized for this Anganwadi.")
     return anganwadi
 
@@ -127,20 +136,16 @@ def list_teacher_children(
         raise DirectoryNotFoundError("Teacher not found.")
 
     as_of = on_date or _today_utc()
+    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
 
-    authorized_anganwadi_id = db.scalar(
-        select(TeacherAnganwadiAssignment.anganwadi_id)
-        .join(
-            OperatorAnganwadiAssignment,
-            OperatorAnganwadiAssignment.anganwadi_id == TeacherAnganwadiAssignment.anganwadi_id,
-        )
-        .where(
-            TeacherAnganwadiAssignment.teacher_id == teacher_id,
-            OperatorAnganwadiAssignment.operator_id == operator_id,
-            _is_active_on(TeacherAnganwadiAssignment, as_of),
-        )
-        .limit(1)
+    awc_stmt = select(TeacherAnganwadiAssignment.anganwadi_id).where(
+        TeacherAnganwadiAssignment.teacher_id == teacher_id,
+        _is_active_on(TeacherAnganwadiAssignment, as_of),
     )
+    if scoped_ids is not None:
+        awc_stmt = awc_stmt.where(TeacherAnganwadiAssignment.anganwadi_id.in_(scoped_ids))
+
+    authorized_anganwadi_id = db.scalar(awc_stmt.limit(1))
     if authorized_anganwadi_id is None:
         raise DirectoryAccessDeniedError("Operator is not authorized for this teacher.")
 

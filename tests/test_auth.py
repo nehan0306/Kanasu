@@ -80,17 +80,33 @@ def test_google_login_succeeds_for_allowlisted_operator(
     assert operator.google_sub == "google-sub-123"
 
 
-def test_google_login_rejects_non_allowlisted_email(
+def test_google_login_auto_provisions_new_operator(
     client: TestClient,
+    db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         "app.services.auth_service.verify_google_id_token",
-        lambda _token: GoogleIdentity(sub="google-sub-999", email="stranger@example.com"),
+        lambda _token: GoogleIdentity(
+            sub="google-sub-999",
+            email="newuser@example.com",
+            name="New User",
+        ),
     )
 
     response = client.post("/api/v1/auth/google", json={"id_token": "valid-google-token"})
-    assert response.status_code == 403
+    assert response.status_code == 200
+    token = response.json()["access_token"]
+    assert token
+
+    me_res = client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "newuser@example.com"
+    assert me_res.json()["display_name"] == "New User"
+
+    created = db_session.query(Operator).filter_by(email="newuser@example.com").one()
+    assert created.google_sub == "google-sub-999"
+    assert created.is_active is True
 
 
 def test_google_login_rejects_inactive_operator(
@@ -129,3 +145,9 @@ def test_me_requires_valid_bearer_token(client: TestClient) -> None:
 
     bad_res = client.get("/api/v1/me", headers={"Authorization": "Bearer invalid.jwt.token"})
     assert bad_res.status_code == 401
+
+
+def test_dev_auth_test_page_loads(client: TestClient) -> None:
+    res = client.get("/auth-test")
+    assert res.status_code == 200
+    assert "accounts.google.com/gsi/client" in res.text

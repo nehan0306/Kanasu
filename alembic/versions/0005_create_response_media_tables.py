@@ -1,6 +1,6 @@
 """Create assessment_responses, media_assets, and processing_jobs tables.
 
-Revision ID: 0005_create_response_media_tables
+Revision ID: 0005_create_response_media
 Revises: 0004_create_assessment_tables
 Create Date: 2026-12-13
 """
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0005_create_response_media_tables"
+revision: str = "0005_create_response_media"
 down_revision: Union[str, None] = "0004_create_assessment_tables"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
