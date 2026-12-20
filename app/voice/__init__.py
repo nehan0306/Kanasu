@@ -9,12 +9,12 @@ from app.voice.base import (
     VoiceConfigurationError,
     VoiceProviderError,
 )
-from app.voice.elevenlabs import ElevenLabsSpeechService, ElevenLabsTTSService
+from app.voice.bhashini import BhashiniSpeechService, BhashiniTTSService
 from app.voice.factory import get_speech_service, get_tts_service
 
 __all__ = [
-    "ElevenLabsSpeechService",
-    "ElevenLabsTTSService",
+    "BhashiniSpeechService",
+    "BhashiniTTSService",
     "EvaluationResult",
     "EvaluationService",
     "SpeechService",

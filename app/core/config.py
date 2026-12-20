@@ -39,13 +39,15 @@ class Settings(BaseSettings):
     s3_region: str = "ap-south-1"
 
     voice_provider: str = "stub"
-    elevenlabs_api_key: str = ""
-    elevenlabs_base_url: str = "https://api.elevenlabs.io/v1"
-    elevenlabs_stt_model_id: str = "scribe_v2"
-    elevenlabs_tts_model_id: str = "eleven_multilingual_v2"
-    elevenlabs_voice_id: str = ""
-    elevenlabs_language_code: str = "kn"
-    elevenlabs_timeout_seconds: float = 30.0
+    # AI4Bharat via Bhashini Dhruva Pipeline API (free Indian DPI tier)
+    bhashini_inference_url: str = "https://dhruva-api.bhashini.gov.in/services/inference/pipeline"
+    bhashini_inference_api_key: str = ""
+    bhashini_asr_service_id: str = "ai4bharat/conformer-multilingual-dravidian-gpu--t4"
+    bhashini_tts_service_id: str = "ai4bharat/indic-tts-coqui-dravidian-gpu--t4"
+    bhashini_tts_gender: str = "female"
+    bhashini_language_code: str = "kn"
+    bhashini_sampling_rate: int = 16000
+    bhashini_timeout_seconds: float = 30.0
     min_eligible_children: int = 5
     scoring_version: str = "v1.0"
 

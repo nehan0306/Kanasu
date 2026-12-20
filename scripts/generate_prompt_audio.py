@@ -1,10 +1,11 @@
-"""CLI utility to pre-generate Kannada prompt audio via ElevenLabs TTS and upload to S3/MinIO."""
+"""CLI utility to pre-generate Kannada prompt audio via AI4Bharat/Bhashini and upload to S3/R2."""
 
 import argparse
 import asyncio
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.models.question_bank import Question
 from app.services.question_bank_service import get_active_question_bank_version
@@ -13,7 +14,9 @@ from app.voice.factory import get_tts_service
 
 
 async def _generate_all(overwrite: bool = False) -> None:
-    tts_service = get_tts_service()
+    settings = get_settings()
+    tts_service = get_tts_service(settings)
+
     with SessionLocal() as db:
         bank = get_active_question_bank_version(db)
         questions = list(
@@ -26,18 +29,15 @@ async def _generate_all(overwrite: bool = False) -> None:
 
         generated = 0
         for question in questions:
-            asset_key = (
-                question.prompt_audio_asset_key
-                or f"prompts/{bank.version_label}/{question.question_code.lower()}.mp3"
-            )
             if question.prompt_audio_asset_key and not overwrite:
                 continue
+            asset_key = f"prompts/{bank.version_label}/{question.question_code.lower()}.wav"
 
             audio_bytes = await tts_service.synthesize_kn(question.prompt_kn)
             upload_audio_bytes(
                 object_key=asset_key,
                 data=audio_bytes,
-                content_type="audio/mpeg",
+                content_type="audio/wav",
             )
             question.prompt_audio_asset_key = asset_key
             generated += 1
@@ -49,7 +49,7 @@ async def _generate_all(overwrite: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Pre-generate Kannada prompt audio for the active question bank using ElevenLabs."
+        description="Pre-generate Kannada prompt audio via AI4Bharat/Bhashini for the active bank."
     )
     parser.add_argument(
         "--overwrite",

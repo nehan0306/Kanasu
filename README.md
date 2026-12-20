@@ -8,7 +8,7 @@ Python + FastAPI backend for the Kannada Anganwadi Literacy Assessment App (**Ka
 - **Async Voice Processing:** FastAPI `BackgroundTasks` backed by the PostgreSQL `processing_jobs` table + `POST /api/v1/jobs/retry-pending` (no RabbitMQ/Celery broker required)
 - **Audio Storage:** Private S3-compatible object storage (e.g. free **Cloudflare R2** or **Supabase Storage**; PostgreSQL stores metadata/object keys only)
 - **Auth:** Free **Google Sign-In** ID token verification with PostgreSQL operator allowlist + short-lived Bearer JWTs
-- **Voice Integration:** Replaceable `SpeechService` & `TextToSpeechService` protocols under `app/voice/` with **ElevenLabs** Scribe STT + TTS adapter
+- **Voice Integration:** Replaceable `SpeechService` & `TextToSpeechService` protocols under `app/voice/` with **AI4Bharat (via Bhashini Dhruva API)** Kannada STT + TTS adapter
 
 ## Repository Layout
 ```text
@@ -20,7 +20,7 @@ app/
   models/               # ORM models
   schemas/              # Pydantic request/response schemas
   services/             # Domain & orchestration services
-  voice/                # SpeechService/TTS protocols + ElevenLabs & stub adapters
+  voice/                # SpeechService/TTS protocols + AI4Bharat/Bhashini & stub adapters
   workers/              # In-process BackgroundTasks processor & DB retry sweeper
 alembic/                # Database migrations (0001-0005)
 scripts/                # Operator, directory, question bank & TTS audio CLIs
@@ -29,7 +29,7 @@ tests/                  # Unit & API tests
 
 ## Local Development (No Docker Required)
 
-1. Copy `.env.example` to `.env` and fill in your free PostgreSQL URL (`DATABASE_URL`), S3/R2 credentials, `GOOGLE_CLIENT_ID`, and `ELEVENLABS_API_KEY`:
+1. Copy `.env.example` to `.env` and fill in your free PostgreSQL URL (`DATABASE_URL`), S3/R2 credentials, `GOOGLE_CLIENT_ID`, and `BHASHINI_INFERENCE_API_KEY`:
    ```bash
    cp .env.example .env
    ```
