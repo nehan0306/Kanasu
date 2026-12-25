@@ -1,7 +1,7 @@
 import hashlib
 import uuid
 from collections.abc import Generator
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,17 +13,10 @@ from app.core.security import create_access_token
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    ChildTeacherAssignment,
-    OperatorAnganwadiAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
-from app.models.response import ProcessingJob
+from app.models.response import MediaAsset
 from app.voice.stub import StubSpeechService
 from app.workers.tasks import process_media_asset_sync, retry_pending_jobs_sync
 
@@ -61,25 +54,29 @@ def client(
 
 
 def _setup_session(client: TestClient, db_session: Session):
-    today = date.today()
     op = Operator(email="op@example.com", is_active=True)
     awc = Anganwadi(code="AWC-01", name="Centre 01", is_active=True)
-    teacher = Teacher(external_code="T1", display_name="Teacher One", is_active=True)
-    child = Child(external_code="C1", display_name="Child One", is_active=True)
     bank = QuestionBankVersion(
         bank_key="COMMON_LITERACY",
         version_label="v1",
         status="PUBLISHED",
         published_at=datetime.now(timezone.utc),
     )
-    db_session.add_all([op, awc, teacher, child, bank])
+    db_session.add_all([op, awc, bank])
+    db_session.flush()
+
+    teacher = Teacher(
+        anganwadi_id=awc.id, external_code="T1", display_name="Teacher One", is_active=True
+    )
+    db_session.add(teacher)
+    db_session.flush()
+
+    child = Child(teacher_id=teacher.id, external_code="C1", display_name="Child One", is_active=True)
+    db_session.add(child)
     db_session.flush()
 
     db_session.add_all(
         [
-            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=awc.id),
-            TeacherAnganwadiAssignment(teacher_id=teacher.id, anganwadi_id=awc.id, start_date=today),
-            ChildTeacherAssignment(child_id=child.id, teacher_id=teacher.id, start_date=today),
             Question(
                 bank_version_id=bank.id,
                 question_code="Q-1",
@@ -403,9 +400,10 @@ def test_retry_pending_jobs_recovers_failed_job_and_respects_max_retries(
     with pytest.raises(RuntimeError):
         process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
 
-    job = db_session.query(ProcessingJob).filter_by(media_asset_id=uuid.UUID(media_id)).one()
-    assert job.status == "FAILED"
-    assert job.attempts == 1
+    media = db_session.get(MediaAsset, uuid.UUID(media_id))
+    assert media is not None
+    assert media.job_status == "FAILED"
+    assert media.job_attempts == 1
 
     # Endpoint finds and schedules the retryable failed job
     scheduled.clear()

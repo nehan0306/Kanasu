@@ -1,22 +1,18 @@
 import random
 import uuid
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.assessment import (
     AssessmentCycle,
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import (
-    Child,
-    ChildTeacherAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Child, Teacher
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse
 from app.schemas.assessment import (
@@ -31,7 +27,7 @@ from app.services.directory_service import (
 from app.services.question_bank_service import get_active_question_bank_version
 from app.services.storage_service import create_presigned_download_url
 
-DEFAULT_SESSION_QUESTION_COUNT = 8
+DEFAULT_SESSION_QUESTION_COUNT = 2
 SELECTION_ALGORITHM_VERSION = "v1"
 
 
@@ -45,20 +41,6 @@ class AssessmentValidationError(Exception):
 
 class AssessmentConflictError(Exception):
     """Raised on invalid cycle/session state transitions or duplicate stage creation."""
-
-
-def _today_utc() -> date:
-    return datetime.now(timezone.utc).date()
-
-
-def _is_active_on(
-    model_cls: type[TeacherAnganwadiAssignment] | type[ChildTeacherAssignment],
-    on_date: date,
-):
-    return and_(
-        model_cls.start_date <= on_date,
-        or_(model_cls.end_date.is_(None), model_cls.end_date >= on_date),
-    )
 
 
 def _resolve_prompt_audio_url(asset_key: str | None) -> str | None:
@@ -151,27 +133,11 @@ def create_assessment_cycle(
     if child is None or not child.is_active:
         raise AssessmentValidationError("Child not found or inactive.")
 
-    as_of = _today_utc()
+    if teacher.anganwadi_id != request.anganwadi_id:
+        raise AssessmentValidationError("Teacher is not assigned to the selected Anganwadi.")
 
-    teacher_assigned = db.scalar(
-        select(TeacherAnganwadiAssignment.id).where(
-            TeacherAnganwadiAssignment.teacher_id == request.teacher_id,
-            TeacherAnganwadiAssignment.anganwadi_id == request.anganwadi_id,
-            _is_active_on(TeacherAnganwadiAssignment, as_of),
-        )
-    )
-    if teacher_assigned is None:
-        raise AssessmentValidationError("Teacher is not actively assigned to the selected Anganwadi.")
-
-    child_assigned = db.scalar(
-        select(ChildTeacherAssignment.id).where(
-            ChildTeacherAssignment.child_id == request.child_id,
-            ChildTeacherAssignment.teacher_id == request.teacher_id,
-            _is_active_on(ChildTeacherAssignment, as_of),
-        )
-    )
-    if child_assigned is None:
-        raise AssessmentValidationError("Child is not actively assigned to the selected teacher.")
+    if child.teacher_id != request.teacher_id:
+        raise AssessmentValidationError("Child is not assigned to the selected teacher.")
 
     active_bank = get_active_question_bank_version(db)
 
@@ -256,7 +222,10 @@ def create_assessment_session(
     if not eligible:
         raise AssessmentConflictError("No eligible questions available for this session.")
 
-    selected = _select_balanced_questions(eligible)
+    selected = _select_balanced_questions(
+        eligible,
+        target_count=get_settings().session_question_count,
+    )
 
     session = AssessmentSession(
         cycle_id=cycle_id,

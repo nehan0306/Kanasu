@@ -1,6 +1,5 @@
 import uuid
 from collections.abc import Generator
-from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,14 +11,7 @@ from app.core.security import create_access_token
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    ChildTeacherAssignment,
-    OperatorAnganwadiAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.operator import Operator
 
 
@@ -56,75 +48,44 @@ def _auth_headers(operator: Operator) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_directory_lookup_respects_operator_scope_and_active_assignments(
+def test_directory_lookup_filters_active_records_and_handles_missing_ids(
     client: TestClient,
     db_session: Session,
 ) -> None:
-    today = date.today()
     op = Operator(email="op1@example.com", is_active=True)
-    allowed_awc = Anganwadi(code="AWC-01", name="Allowed Centre", is_active=True)
+    active_awc = Anganwadi(code="AWC-01", name="Active Centre", is_active=True)
     inactive_awc = Anganwadi(code="AWC-02", name="Inactive Centre", is_active=False)
-    other_awc = Anganwadi(code="AWC-03", name="Other Centre", is_active=True)
-    db_session.add_all([op, allowed_awc, inactive_awc, other_awc])
+    db_session.add_all([op, active_awc, inactive_awc])
     db_session.flush()
 
-    db_session.add_all(
-        [
-            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=allowed_awc.id),
-            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=inactive_awc.id),
-        ]
+    active_teacher = Teacher(
+        anganwadi_id=active_awc.id,
+        external_code="T1",
+        display_name="Active Teacher",
+        is_active=True,
     )
-
-    active_teacher = Teacher(external_code="T1", display_name="Active Teacher", is_active=True)
-    former_teacher = Teacher(external_code="T2", display_name="Former Teacher", is_active=True)
-    other_teacher = Teacher(external_code="T3", display_name="Other Teacher", is_active=True)
-    db_session.add_all([active_teacher, former_teacher, other_teacher])
+    inactive_teacher = Teacher(
+        anganwadi_id=active_awc.id,
+        external_code="T2",
+        display_name="Inactive Teacher",
+        is_active=False,
+    )
+    db_session.add_all([active_teacher, inactive_teacher])
     db_session.flush()
 
-    db_session.add_all(
-        [
-            TeacherAnganwadiAssignment(
-                teacher_id=active_teacher.id,
-                anganwadi_id=allowed_awc.id,
-                start_date=today - timedelta(days=30),
-                end_date=None,
-            ),
-            TeacherAnganwadiAssignment(
-                teacher_id=former_teacher.id,
-                anganwadi_id=allowed_awc.id,
-                start_date=today - timedelta(days=60),
-                end_date=today - timedelta(days=1),
-            ),
-            TeacherAnganwadiAssignment(
-                teacher_id=other_teacher.id,
-                anganwadi_id=other_awc.id,
-                start_date=today - timedelta(days=10),
-                end_date=None,
-            ),
-        ]
+    child_active = Child(
+        teacher_id=active_teacher.id,
+        external_code="C1",
+        display_name="Child One",
+        is_active=True,
     )
-
-    child_active = Child(external_code="C1", display_name="Child One", is_active=True)
-    child_inactive = Child(external_code="C2", display_name="Child Two", is_active=False)
+    child_inactive = Child(
+        teacher_id=active_teacher.id,
+        external_code="C2",
+        display_name="Child Two",
+        is_active=False,
+    )
     db_session.add_all([child_active, child_inactive])
-    db_session.flush()
-
-    db_session.add_all(
-        [
-            ChildTeacherAssignment(
-                child_id=child_active.id,
-                teacher_id=active_teacher.id,
-                start_date=today - timedelta(days=15),
-                end_date=None,
-            ),
-            ChildTeacherAssignment(
-                child_id=child_inactive.id,
-                teacher_id=active_teacher.id,
-                start_date=today - timedelta(days=15),
-                end_date=None,
-            ),
-        ]
-    )
     db_session.commit()
 
     headers = _auth_headers(op)
@@ -133,17 +94,14 @@ def test_directory_lookup_respects_operator_scope_and_active_assignments(
     assert awc_res.status_code == 200
     assert [a["code"] for a in awc_res.json()] == ["AWC-01"]
 
-    teachers_res = client.get(f"/api/v1/anganwadis/{allowed_awc.id}/teachers", headers=headers)
+    teachers_res = client.get(f"/api/v1/anganwadis/{active_awc.id}/teachers", headers=headers)
     assert teachers_res.status_code == 200
     assert [t["display_name"] for t in teachers_res.json()] == ["Active Teacher"]
 
     children_res = client.get(f"/api/v1/teachers/{active_teacher.id}/children", headers=headers)
     assert children_res.status_code == 200
     assert [c["display_name"] for c in children_res.json()] == ["Child One"]
-
-    # Unauthorized centre and teacher return 403
-    assert client.get(f"/api/v1/anganwadis/{other_awc.id}/teachers", headers=headers).status_code == 403
-    assert client.get(f"/api/v1/teachers/{other_teacher.id}/children", headers=headers).status_code == 403
+    assert children_res.json()[0]["anganwadi_id"] == str(active_awc.id)
 
     # Missing IDs return 404
     assert client.get(f"/api/v1/anganwadis/{uuid.uuid4()}/teachers", headers=headers).status_code == 404

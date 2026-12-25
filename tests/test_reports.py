@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,14 +17,7 @@ from app.models.assessment import (
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    ChildTeacherAssignment,
-    OperatorAnganwadiAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse
@@ -117,27 +110,31 @@ def test_child_results_and_teacher_rankings_eligibility(
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    today = date.today()
     op = Operator(email="op@example.com", is_active=True)
     awc = Anganwadi(code="AWC-01", name="Centre 01", is_active=True)
-    t_high = Teacher(external_code="T1", display_name="High Progress Teacher", is_active=True)
-    t_low_sample = Teacher(external_code="T2", display_name="Low Sample Teacher", is_active=True)
     bank = QuestionBankVersion(
         bank_key="COMMON_LITERACY",
         version_label="v1",
         status="PUBLISHED",
         published_at=datetime.now(timezone.utc),
     )
-    db_session.add_all([op, awc, t_high, t_low_sample, bank])
+    db_session.add_all([op, awc, bank])
     db_session.flush()
 
-    db_session.add_all(
-        [
-            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=awc.id),
-            TeacherAnganwadiAssignment(teacher_id=t_high.id, anganwadi_id=awc.id, start_date=today),
-            TeacherAnganwadiAssignment(teacher_id=t_low_sample.id, anganwadi_id=awc.id, start_date=today),
-        ]
+    t_high = Teacher(
+        anganwadi_id=awc.id,
+        external_code="T1",
+        display_name="High Progress Teacher",
+        is_active=True,
     )
+    t_low_sample = Teacher(
+        anganwadi_id=awc.id,
+        external_code="T2",
+        display_name="Low Sample Teacher",
+        is_active=True,
+    )
+    db_session.add_all([t_high, t_low_sample])
+    db_session.flush()
 
     q_pre = Question(
         bank_version_id=bank.id,
@@ -163,18 +160,13 @@ def test_child_results_and_teacher_rankings_eligibility(
     db_session.flush()
 
     # Give t_high 2 eligible children, t_low_sample 1 child
-    c1 = Child(external_code="C1", display_name="Child 1", is_active=True)
-    c2 = Child(external_code="C2", display_name="Child 2", is_active=True)
-    c3 = Child(external_code="C3", display_name="Child 3", is_active=True)
+    c1 = Child(teacher_id=t_high.id, external_code="C1", display_name="Child 1", is_active=True)
+    c2 = Child(teacher_id=t_high.id, external_code="C2", display_name="Child 2", is_active=True)
+    c3 = Child(
+        teacher_id=t_low_sample.id, external_code="C3", display_name="Child 3", is_active=True
+    )
     db_session.add_all([c1, c2, c3])
     db_session.flush()
-    db_session.add_all(
-        [
-            ChildTeacherAssignment(child_id=c1.id, teacher_id=t_high.id, start_date=today),
-            ChildTeacherAssignment(child_id=c2.id, teacher_id=t_high.id, start_date=today),
-            ChildTeacherAssignment(child_id=c3.id, teacher_id=t_low_sample.id, start_date=today),
-        ]
-    )
 
     cycle1 = _create_evaluated_cycle(db_session, op, awc, t_high, c1, bank, q_pre, q_post, 0.0, 1.0)
     _create_evaluated_cycle(db_session, op, awc, t_high, c2, bank, q_pre, q_post, 0.0, 1.0)
@@ -225,12 +217,13 @@ def test_child_results_and_teacher_rankings_eligibility(
     assert detail_res.json()["rank"] == 1
 
     # Authorized teacher with zero cycles in period returns 200 (ineligible), not 403
-    t_zero = Teacher(external_code="T3", display_name="Zero Cycle Teacher", is_active=True)
-    db_session.add(t_zero)
-    db_session.flush()
-    db_session.add(
-        TeacherAnganwadiAssignment(teacher_id=t_zero.id, anganwadi_id=awc.id, start_date=today)
+    t_zero = Teacher(
+        anganwadi_id=awc.id,
+        external_code="T3",
+        display_name="Zero Cycle Teacher",
+        is_active=True,
     )
+    db_session.add(t_zero)
     db_session.commit()
 
     zero_res = client.get(f"/api/v1/reports/teachers/{t_zero.id}", headers=headers)

@@ -50,7 +50,7 @@ class AssessmentResponse(Base):
 
 
 class MediaAsset(Base):
-    """Metadata and private S3 object key for original child audio recordings."""
+    """Private S3 object metadata and background STT/evaluation job tracking for child audio."""
 
     __tablename__ = "media_assets"
 
@@ -71,25 +71,10 @@ class MediaAsset(Base):
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     upload_status: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
     retention_state: Mapped[str] = mapped_column(String(32), default="RETAINED", nullable=False)
+    job_status: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
+    job_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-
-
-class ProcessingJob(Base):
-    """Idempotent background job tracking for Kannada STT and answer evaluation."""
-
-    __tablename__ = "processing_jobs"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    media_asset_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("media_assets.id", ondelete="CASCADE"), nullable=False
-    )
-    job_type: Mapped[str] = mapped_column(String(32), default="STT_AND_EVALUATE", nullable=False)
-    status: Mapped[str] = mapped_column(String(32), default="QUEUED", nullable=False)
-    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    last_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    queued_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

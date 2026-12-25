@@ -6,17 +6,10 @@ from app.models.assessment import (
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    ChildTeacherAssignment,
-    OperatorAnganwadiAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
-from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
+from app.models.response import AssessmentResponse, MediaAsset
 
 __all__ = [
     "Anganwadi",
@@ -26,13 +19,9 @@ __all__ = [
     "AssessmentSessionQuestion",
     "Base",
     "Child",
-    "ChildTeacherAssignment",
     "MediaAsset",
     "Operator",
-    "OperatorAnganwadiAssignment",
-    "ProcessingJob",
     "Question",
     "QuestionBankVersion",
     "Teacher",
-    "TeacherAnganwadiAssignment",
 ]

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     bhashini_language_code: str = "kn"
     bhashini_sampling_rate: int = 16000
     bhashini_timeout_seconds: float = 30.0
+    session_question_count: int = 2
     min_eligible_children: int = 5
     scoring_version: str = "v1.0"
 

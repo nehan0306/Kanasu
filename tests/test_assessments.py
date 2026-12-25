@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,14 +11,7 @@ from app.core.security import create_access_token
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    ChildTeacherAssignment,
-    OperatorAnganwadiAssignment,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.operator import Operator
 from app.models.question_bank import Question, QuestionBankVersion
 
@@ -52,28 +45,33 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
 
 
 def _seed_assessment_context(db_session: Session):
-    today = date.today()
     op = Operator(email="op@example.com", is_active=True)
     awc = Anganwadi(code="AWC-01", name="Centre 01", is_active=True)
-    teacher = Teacher(external_code="T1", display_name="Teacher One", is_active=True)
-    other_teacher = Teacher(external_code="T2", display_name="Unassigned Teacher", is_active=True)
-    child = Child(external_code="C1", display_name="Child One", is_active=True)
+    other_awc = Anganwadi(code="AWC-02", name="Centre 02", is_active=True)
     bank = QuestionBankVersion(
         bank_key="COMMON_LITERACY",
         version_label="v1",
         status="PUBLISHED",
         published_at=datetime.now(timezone.utc),
     )
-    db_session.add_all([op, awc, teacher, other_teacher, child, bank])
+    db_session.add_all([op, awc, other_awc, bank])
     db_session.flush()
 
-    db_session.add_all(
-        [
-            OperatorAnganwadiAssignment(operator_id=op.id, anganwadi_id=awc.id),
-            TeacherAnganwadiAssignment(teacher_id=teacher.id, anganwadi_id=awc.id, start_date=today),
-            ChildTeacherAssignment(child_id=child.id, teacher_id=teacher.id, start_date=today),
-        ]
+    teacher = Teacher(
+        anganwadi_id=awc.id, external_code="T1", display_name="Teacher One", is_active=True
     )
+    other_teacher = Teacher(
+        anganwadi_id=other_awc.id,
+        external_code="T2",
+        display_name="Other Centre Teacher",
+        is_active=True,
+    )
+    db_session.add_all([teacher, other_teacher])
+    db_session.flush()
+
+    child = Child(teacher_id=teacher.id, external_code="C1", display_name="Child One", is_active=True)
+    db_session.add(child)
+    db_session.flush()
 
     topics = ["colours", "shapes", "animals", "common_objects"]
     seq = 1
@@ -172,8 +170,8 @@ def test_cycle_validates_assignments_and_pre_post_use_disjoint_questions(
     )
     assert pre_questions.status_code == 200
     pre_q_list = pre_questions.json()
-    assert len(pre_q_list) == 8
-    assert [q["sequence_no"] for q in pre_q_list] == list(range(1, 9))
+    assert len(pre_q_list) == 2
+    assert [q["sequence_no"] for q in pre_q_list] == [1, 2]
     assert pre_q_list[0]["prompt_audio_url"].startswith(("http://", "https://"))
 
     next_q = client.get(f"/api/v1/sessions/{pre_session['id']}/questions/next", headers=headers)
@@ -204,7 +202,7 @@ def test_cycle_validates_assignments_and_pre_post_use_disjoint_questions(
     )
     assert post_questions.status_code == 200
     post_q_list = post_questions.json()
-    assert len(post_q_list) == 8
+    assert len(post_q_list) == 2
 
     pre_ids = {q["question_id"] for q in pre_q_list}
     post_ids = {q["question_id"] for q in post_q_list}

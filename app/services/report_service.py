@@ -12,12 +12,7 @@ from app.models.assessment import (
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import (
-    Anganwadi,
-    Child,
-    Teacher,
-    TeacherAnganwadiAssignment,
-)
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse
 from app.schemas.reports import (
@@ -29,9 +24,7 @@ from app.schemas.reports import (
 )
 from app.services.assessment_service import AssessmentNotFoundError
 from app.services.directory_service import (
-    DirectoryAccessDeniedError,
     DirectoryNotFoundError,
-    get_operator_scoped_anganwadi_ids,
     verify_operator_anganwadi_access,
 )
 
@@ -334,15 +327,10 @@ def list_teacher_rankings(
     """Aggregate eligible cycles by snapshot teacher_id and return ranked teacher reports."""
     period_label, cutoff = _period_cutoff(period)
 
+    stmt = select(AssessmentCycle)
     if anganwadi_id is not None:
         verify_operator_anganwadi_access(db, operator_id, anganwadi_id)
-        allowed_awc_ids: list[uuid.UUID] | None = [anganwadi_id]
-    else:
-        allowed_awc_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
-
-    stmt = select(AssessmentCycle)
-    if allowed_awc_ids is not None:
-        stmt = stmt.where(AssessmentCycle.anganwadi_id.in_(allowed_awc_ids))
+        stmt = stmt.where(AssessmentCycle.anganwadi_id == anganwadi_id)
     if cutoff is not None:
         stmt = stmt.where(AssessmentCycle.created_at >= cutoff)
     cycles = list(db.scalars(stmt).all())
@@ -395,21 +383,11 @@ def get_teacher_report(
         if report.teacher_id == teacher_id:
             return report
 
-    # If the teacher has no cycles in this period, check if the operator is still authorized for them.
-    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
-    awc_stmt = select(TeacherAnganwadiAssignment.anganwadi_id).where(
-        TeacherAnganwadiAssignment.teacher_id == teacher_id
-    )
-    if scoped_ids is not None:
-        awc_stmt = awc_stmt.where(TeacherAnganwadiAssignment.anganwadi_id.in_(scoped_ids))
-    authorized_anganwadi_id = db.scalar(awc_stmt.limit(1))
-    if authorized_anganwadi_id is None:
-        raise DirectoryAccessDeniedError("Operator is not authorized for this teacher.")
-
+    # If the teacher has no cycles in this period, return an ineligible report using their current centre.
     return _build_teacher_report(
         db=db,
         teacher_id=teacher_id,
-        anganwadi_id=authorized_anganwadi_id,
+        anganwadi_id=teacher.anganwadi_id,
         cycles=[],
         period_label=period_label,
     )

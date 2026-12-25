@@ -10,6 +10,7 @@ from fastapi import (
     Request,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_operator
@@ -65,7 +66,8 @@ async def post_session_response(
             question_uuid = uuid.UUID(raw_question_id)
             audio_bytes = await audio_file.read()
             file_content_type = getattr(audio_file, "content_type", None) or "audio/mp4"
-            return submit_response_multipart(
+            return await run_in_threadpool(
+                submit_response_multipart,
                 db=db,
                 operator_id=current_operator.id,
                 session_id=session_id,
@@ -78,7 +80,8 @@ async def post_session_response(
 
         body = await request.json()
         payload = SubmitResponseMetadataRequest.model_validate(body)
-        return submit_response_metadata(
+        return await run_in_threadpool(
+            submit_response_metadata,
             db=db,
             operator_id=current_operator.id,
             session_id=session_id,

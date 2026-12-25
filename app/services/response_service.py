@@ -12,7 +12,7 @@ from app.models.assessment import (
     AssessmentSessionQuestion,
 )
 from app.models.question_bank import Question
-from app.models.response import AssessmentResponse, MediaAsset, ProcessingJob
+from app.models.response import AssessmentResponse, MediaAsset
 from app.schemas.response import (
     MediaStatusDto,
     MediaUploadCompleteRequest,
@@ -24,16 +24,13 @@ from app.schemas.response import (
     SubmitResponseMetadataRequest,
 )
 from app.services.assessment_service import AssessmentConflictError, AssessmentNotFoundError
-from app.services.directory_service import (
-    get_operator_scoped_anganwadi_ids,
-    verify_operator_anganwadi_access,
-)
+from app.services.directory_service import verify_operator_anganwadi_access
 from app.services.storage_service import (
     create_presigned_upload_url,
     upload_audio_bytes,
     verify_uploaded_object,
 )
-from app.workers.tasks import process_media_asset_bg
+from app.workers.tasks import find_retryable_media_ids, process_media_asset_bg
 
 
 class ResponseValidationError(Exception):
@@ -74,26 +71,6 @@ def _validate_question_in_session(
     if selected is None:
         raise ResponseValidationError("Question is not part of this session's selected set.")
     return question
-
-
-def _enqueue_processing_job(db: Session, media: MediaAsset) -> ProcessingJob:
-    existing_job = db.scalar(
-        select(ProcessingJob).where(
-            ProcessingJob.media_asset_id == media.id,
-            ProcessingJob.job_type == "STT_AND_EVALUATE",
-        )
-    )
-    if existing_job is not None:
-        return existing_job
-
-    job = ProcessingJob(
-        media_asset_id=media.id,
-        job_type="STT_AND_EVALUATE",
-        status="QUEUED",
-    )
-    db.add(job)
-    db.flush()
-    return job
 
 
 def _schedule_background_processing(
@@ -178,10 +155,11 @@ def submit_response_metadata(
         media.response_id = response.id
         upload_status = media.upload_status
         if media.upload_status == "UPLOADED" and response.evaluation_status == "PENDING":
-            job = _enqueue_processing_job(db, media)
-            if job.status == "COMPLETED":
-                job.status = "QUEUED"
-                job.completed_at = None
+            if media.job_status == "COMPLETED":
+                media.job_status = "QUEUED"
+                media.processed_at = None
+            elif media.job_status == "PENDING":
+                media.job_status = "QUEUED"
             media_to_dispatch = media.id
 
     db.commit()
@@ -279,10 +257,9 @@ def submit_response_multipart(
         checksum_sha256=checksum,
         upload_status="UPLOADED",
         retention_state="RETAINED",
+        job_status="QUEUED",
     )
     db.add(media)
-    db.flush()
-    _enqueue_processing_job(db, media)
     db.commit()
     _schedule_background_processing(background_tasks, media.id)
 
@@ -329,6 +306,7 @@ def init_media_upload(
         checksum_sha256=request.checksum_sha256.lower(),
         upload_status="PENDING",
         retention_state="RETAINED",
+        job_status="PENDING",
     )
     db.add(media)
     db.commit()
@@ -342,7 +320,7 @@ def complete_media_upload(
     request: MediaUploadCompleteRequest,
     background_tasks: BackgroundTasks | None = None,
 ) -> MediaStatusDto:
-    """Verify checksum/size on upload completion, mark UPLOADED, and enqueue STT/evaluation."""
+    """Verify checksum/size on upload completion, mark UPLOADED, and schedule STT/evaluation."""
     media = db.get(MediaAsset, media_id)
     if media is None:
         raise AssessmentNotFoundError("Media asset not found.")
@@ -352,14 +330,16 @@ def complete_media_upload(
         media.checksum_sha256 != request.checksum_sha256.lower()
         or media.size_bytes != request.size_bytes
     ):
-        raise ResponseValidationError("Uploaded media checksum or size does not match initialized metadata.")
+        raise ResponseValidationError(
+            "Uploaded media checksum or size does not match initialized metadata."
+        )
 
     if not verify_uploaded_object(media.object_key, request.size_bytes):
         raise ResponseValidationError("Uploaded audio object not found in storage or size mismatch.")
 
     if media.upload_status != "UPLOADED":
         media.upload_status = "UPLOADED"
-        _enqueue_processing_job(db, media)
+        media.job_status = "QUEUED"
         db.commit()
         _schedule_background_processing(background_tasks, media.id)
 
@@ -426,25 +406,13 @@ def retry_pending_operator_jobs(
     background_tasks: BackgroundTasks | None = None,
     limit: int = 20,
 ) -> RetryJobsResponse:
-    """Schedule retries for QUEUED or FAILED voice jobs within the operator's authorized centres."""
-    max_retries = get_settings().job_max_retries
-    scoped_ids = get_operator_scoped_anganwadi_ids(db, operator_id)
-    stmt = (
-        select(ProcessingJob.media_asset_id)
-        .join(MediaAsset, MediaAsset.id == ProcessingJob.media_asset_id)
-        .join(AssessmentSession, AssessmentSession.id == MediaAsset.session_id)
-        .join(AssessmentCycle, AssessmentCycle.id == AssessmentSession.cycle_id)
-        .where(
-            MediaAsset.upload_status == "UPLOADED",
-            ProcessingJob.status.in_(["QUEUED", "FAILED"]),
-            ProcessingJob.attempts < max_retries,
-        )
-        .order_by(ProcessingJob.queued_at.asc())
-        .limit(limit)
+    """Schedule retries for QUEUED or FAILED voice jobs tracked on MediaAsset."""
+    _ = operator_id
+    media_ids = find_retryable_media_ids(
+        db=db,
+        max_retries=get_settings().job_max_retries,
+        limit=limit,
     )
-    if scoped_ids is not None:
-        stmt = stmt.where(AssessmentCycle.anganwadi_id.in_(scoped_ids))
-    media_ids = list(db.scalars(stmt).all())
     for media_id in media_ids:
         _schedule_background_processing(background_tasks, media_id)
     return RetryJobsResponse(queued_count=len(media_ids))
