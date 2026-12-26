@@ -7,7 +7,7 @@ from app.models.assessment import (
     AssessmentSessionQuestion,
 )
 from app.models.directory import Anganwadi, Child, Teacher
-from app.models.operator import Operator
+from app.models.operator import Operator, RefreshToken
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse, MediaAsset
 
@@ -23,5 +23,6 @@ __all__ = [
     "Operator",
     "Question",
     "QuestionBankVersion",
+    "RefreshToken",
     "Teacher",
 ]

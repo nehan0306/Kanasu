@@ -10,10 +10,17 @@ class GoogleLoginRequest(BaseModel):
     id_token: str = Field(min_length=1)
 
 
+class RefreshTokenRequest(BaseModel):
+    """Request payload containing a refresh token for rotation or revocation."""
+
+    refresh_token: str = Field(min_length=1)
+
+
 class TokenResponse(BaseModel):
-    """Bearer access token response returned after successful authentication."""
+    """Bearer access token and refresh token returned after authentication."""
 
     access_token: str
+    refresh_token: str
     token_type: str = "Bearer"
     expires_in: int
 
