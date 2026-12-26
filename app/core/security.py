@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -97,3 +99,13 @@ def verify_google_id_token(raw_id_token: str) -> GoogleIdentity:
         email=email.strip().lower(),
         name=name.strip() if isinstance(name, str) and name.strip() else None,
     )
+
+
+def generate_refresh_token() -> str:
+    """Generate a cryptographically random opaque refresh token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """Hash a raw refresh token using SHA-256 for database storage."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()

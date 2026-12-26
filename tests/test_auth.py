@@ -151,3 +151,71 @@ def test_dev_auth_test_page_loads(client: TestClient) -> None:
     res = client.get("/auth-test")
     assert res.status_code == 200
     assert "accounts.google.com/gsi/client" in res.text
+
+
+def test_refresh_token_rotates_and_rejects_reuse(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.auth_service.verify_google_id_token",
+        lambda _token: GoogleIdentity(
+            sub="google-sub-refresh",
+            email="refresh@example.com",
+            name="Refresh Operator",
+        ),
+    )
+
+    login_res = client.post("/api/v1/auth/google", json={"id_token": "valid-google-token"})
+    assert login_res.status_code == 200
+    first_refresh = login_res.json()["refresh_token"]
+    assert first_refresh
+
+    refresh_res = client.post("/api/v1/auth/refresh", json={"refresh_token": first_refresh})
+    assert refresh_res.status_code == 200
+    body = refresh_res.json()
+    assert body["access_token"]
+    assert body["refresh_token"]
+    assert body["refresh_token"] != first_refresh
+
+    # Old refresh token cannot be reused, and reuse revokes the rotated token too
+    reuse_res = client.post("/api/v1/auth/refresh", json={"refresh_token": first_refresh})
+    assert reuse_res.status_code == 401
+
+    revoked_res = client.post("/api/v1/auth/refresh", json={"refresh_token": body["refresh_token"]})
+    assert revoked_res.status_code == 401
+
+
+def test_refresh_rejects_inactive_operator_and_logout_revokes(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.auth_service.verify_google_id_token",
+        lambda _token: GoogleIdentity(
+            sub="google-sub-logout",
+            email="logout@example.com",
+            name="Logout Operator",
+        ),
+    )
+
+    login_res = client.post("/api/v1/auth/google", json={"id_token": "valid-google-token"})
+    refresh_token = login_res.json()["refresh_token"]
+
+    logout_res = client.post("/api/v1/auth/logout", json={"refresh_token": refresh_token})
+    assert logout_res.status_code == 204
+
+    after_logout = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert after_logout.status_code == 401
+
+    # Re-login then deactivate operator
+    login_res2 = client.post("/api/v1/auth/google", json={"id_token": "valid-google-token"})
+    refresh_token2 = login_res2.json()["refresh_token"]
+    operator = db_session.query(Operator).filter_by(email="logout@example.com").one()
+    operator.is_active = False
+    db_session.commit()
+
+    inactive_res = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token2})
+    assert inactive_res.status_code == 403

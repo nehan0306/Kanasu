@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     secret_key: str = "local-dev-secret-key-change-me-32bytes-min"
     access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 30
     algorithm: str = "HS256"
     google_client_id: str = ""
 
