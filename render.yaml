@@ -27,6 +27,12 @@ services:
       - key: S3_SECRET_ACCESS_KEY
         sync: false
       - key: S3_BUCKET_NAME
-        value: anganwadi-audio-private
+        value: kanasu-audio-private
       - key: S3_REGION
+        sync: false
+      - key: VOICE_PROVIDER
+        value: sarvam
+      - key: TTS_PROVIDER
+        value: sarvam
+      - key: SARVAM_API_KEY
         sync: false

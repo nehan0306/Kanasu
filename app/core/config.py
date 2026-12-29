@@ -36,10 +36,26 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = "http://localhost:9000"
     s3_access_key_id: str = "minioadmin"
     s3_secret_access_key: str = "minioadmin"
-    s3_bucket_name: str = "anganwadi-audio-private"
+    s3_bucket_name: str = "kanasu-audio-private"
     s3_region: str = "ap-south-1"
 
+    # Voice Providers: STT (sarvam | groq | bhashini | stub), TTS (sarvam | bhashini)
     voice_provider: str = "stub"
+    tts_provider: str = ""
+    # Sarvam AI (Kannada STT + TTS, instant API key with free signup credits)
+    sarvam_api_key: str = ""
+    sarvam_base_url: str = "https://api.sarvam.ai"
+    sarvam_stt_model: str = "saaras:v3"
+    sarvam_tts_model: str = "bulbul:v3"
+    sarvam_tts_speaker: str = "shubh"
+    sarvam_language_code: str = "kn-IN"
+    sarvam_timeout_seconds: float = 30.0
+    # Groq Whisper (Kannada STT, instant API key with recurring daily free quota)
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    groq_language_code: str = "kn"
+    groq_timeout_seconds: float = 30.0
     # AI4Bharat via Bhashini Dhruva Pipeline API (free Indian DPI tier)
     bhashini_inference_url: str = "https://dhruva-api.bhashini.gov.in/services/inference/pipeline"
     bhashini_inference_api_key: str = ""

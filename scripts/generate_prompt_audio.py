@@ -1,4 +1,4 @@
-"""CLI utility to pre-generate Kannada prompt audio via AI4Bharat/Bhashini and upload to S3/R2."""
+"""CLI utility to pre-generate Kannada prompt audio (Sarvam AI or Bhashini) and upload to S3."""
 
 import argparse
 import asyncio
