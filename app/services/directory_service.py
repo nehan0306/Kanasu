@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.assessment import AssessmentCycle
 from app.models.directory import Anganwadi, Child, Teacher
 from app.schemas.directory import AnganwadiDto, ChildDto, TeacherDto
 
@@ -64,6 +65,7 @@ def list_anganwadi_teachers(
             external_code=t.external_code,
             display_name=t.display_name,
             is_active=t.is_active,
+            current_sequence_no=t.current_sequence_no,
         )
         for t in teachers
     ]
@@ -86,6 +88,15 @@ def list_teacher_children(
         stmt = stmt.where(Child.is_active.is_(True))
     stmt = stmt.order_by(Child.display_name)
     children = db.scalars(stmt).all()
+    current_cycles = db.scalars(
+        select(AssessmentCycle).where(
+            AssessmentCycle.teacher_id == teacher_id,
+            AssessmentCycle.sequence_no == teacher.current_sequence_no,
+            AssessmentCycle.status != "ABANDONED",
+        )
+    ).all()
+    cycle_by_child = {cycle.child_id: cycle for cycle in current_cycles}
+
     return [
         ChildDto(
             id=c.id,
@@ -94,6 +105,11 @@ def list_teacher_children(
             external_code=c.external_code,
             display_name=c.display_name,
             is_active=c.is_active,
+            current_sequence_no=teacher.current_sequence_no,
+            current_cycle_id=cycle_by_child[c.id].id if c.id in cycle_by_child else None,
+            current_cycle_status=(
+                cycle_by_child[c.id].status if c.id in cycle_by_child else "NOT_STARTED"
+            ),
         )
         for c in children
     ]

@@ -154,12 +154,13 @@ def submit_response_metadata(
             raise ResponseValidationError("Referenced media_asset_id does not match session/question.")
         media.response_id = response.id
         upload_status = media.upload_status
-        if media.upload_status == "UPLOADED" and response.evaluation_status == "PENDING":
-            if media.job_status == "COMPLETED":
-                media.job_status = "QUEUED"
-                media.processed_at = None
-            elif media.job_status == "PENDING":
-                media.job_status = "QUEUED"
+        if (
+            media.upload_status == "UPLOADED"
+            and response.evaluation_status == "PENDING"
+            and media.job_status not in ("QUEUED", "PROCESSING")
+        ):
+            media.job_status = "QUEUED"
+            media.processed_at = None
             media_to_dispatch = media.id
 
     db.commit()
@@ -337,11 +338,38 @@ def complete_media_upload(
     if not verify_uploaded_object(media.object_key, request.size_bytes):
         raise ResponseValidationError("Uploaded audio object not found in storage or size mismatch.")
 
+    linked_now = False
+    if media.response_id is None:
+        existing_response = db.scalar(
+            select(AssessmentResponse).where(
+                AssessmentResponse.session_id == media.session_id,
+                AssessmentResponse.question_id == media.question_id,
+            )
+        )
+        if existing_response is not None:
+            media.response_id = existing_response.id
+            linked_now = True
+
+    should_dispatch = False
     if media.upload_status != "UPLOADED":
         media.upload_status = "UPLOADED"
-        media.job_status = "QUEUED"
+        if media.response_id is not None and media.job_status not in (
+            "QUEUED",
+            "PROCESSING",
+            "COMPLETED",
+        ):
+            media.job_status = "QUEUED"
+            should_dispatch = True
         db.commit()
-        _schedule_background_processing(background_tasks, media.id)
+        if should_dispatch:
+            _schedule_background_processing(background_tasks, media.id)
+    elif linked_now:
+        if media.job_status == "PENDING":
+            media.job_status = "QUEUED"
+            should_dispatch = True
+        db.commit()
+        if should_dispatch:
+            _schedule_background_processing(background_tasks, media.id)
 
     eval_status = "PENDING"
     if media.response_id:

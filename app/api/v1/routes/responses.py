@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import (
@@ -12,6 +13,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+from starlette.requests import ClientDisconnect
 
 from app.api.deps import get_current_operator
 from app.db.session import get_db
@@ -39,6 +41,7 @@ from app.services.response_service import (
     submit_response_multipart,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["responses-and-media"])
 
 
@@ -89,6 +92,15 @@ async def post_session_response(
             idempotency_key=idempotency_key,
             background_tasks=background_tasks,
         )
+    except ClientDisconnect as exc:
+        logger.warning(
+            "Client disconnected while submitting response for session_id=%s",
+            session_id,
+        )
+        raise HTTPException(
+            status_code=499,
+            detail="Client disconnected before request body completed.",
+        ) from exc
     except AssessmentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DirectoryAccessDeniedError as exc:

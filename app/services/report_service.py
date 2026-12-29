@@ -189,7 +189,7 @@ def _build_teacher_report(
     started_count = len(cycles)
     completed_cycles = [c for c in cycles if c.status == "COMPLETED"]
 
-    latest_paired_by_child: dict[uuid.UUID, tuple[datetime, float, float, float]] = {}
+    latest_paired_by_child: dict[uuid.UUID, tuple[tuple[int, datetime], float, float, float]] = {}
 
     total_questions = 0
     total_missing = 0
@@ -211,9 +211,10 @@ def _build_teacher_report(
             and result.improvement is not None
         ):
             existing = latest_paired_by_child.get(cycle.child_id)
-            if existing is None or cycle.created_at >= existing[0]:
+            cycle_order = (cycle.sequence_no, cycle.created_at)
+            if existing is None or cycle_order >= existing[0]:
                 latest_paired_by_child[cycle.child_id] = (
-                    cycle.created_at,
+                    cycle_order,
                     result.pre_score,
                     result.post_score,
                     result.improvement,

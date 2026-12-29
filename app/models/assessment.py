@@ -25,6 +25,12 @@ class AssessmentCycle(Base):
     __table_args__ = (
         Index("ix_assessment_cycles_child_created", "child_id", "created_at"),
         Index("ix_assessment_cycles_teacher_created", "teacher_id", "created_at"),
+        UniqueConstraint(
+            "child_id",
+            "teacher_id",
+            "sequence_no",
+            name="uq_cycle_child_teacher_sequence",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -42,6 +48,9 @@ class AssessmentCycle(Base):
     )
     operator_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("operators.id", ondelete="RESTRICT"), nullable=False
+    )
+    sequence_no: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
     )
     status: Mapped[str] = mapped_column(String(32), default="OPEN", nullable=False)
     created_at: Mapped[datetime] = mapped_column(

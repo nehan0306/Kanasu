@@ -24,6 +24,7 @@ class TeacherDto(BaseModel):
     external_code: str | None = None
     display_name: str
     is_active: bool
+    current_sequence_no: int = 1
 
 
 class ChildDto(BaseModel):
@@ -35,3 +36,6 @@ class ChildDto(BaseModel):
     external_code: str | None = None
     display_name: str
     is_active: bool
+    current_sequence_no: int = 1
+    current_cycle_id: UUID | None = None
+    current_cycle_status: str = "NOT_STARTED"

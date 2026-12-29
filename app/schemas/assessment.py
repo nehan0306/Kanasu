@@ -23,9 +23,27 @@ class AssessmentCycleDto(BaseModel):
     bank_version_id: UUID
     question_bank_version: str | None = None
     operator_id: UUID
+    sequence_no: int = 1
     status: str
     created_at: datetime
     updated_at: datetime | None = None
+
+
+class StartNewSequenceRequest(BaseModel):
+    """Optional scope to start a new assessment sequence (omit both for all centres/teachers)."""
+
+    anganwadi_id: UUID | None = None
+    teacher_id: UUID | None = None
+
+
+class StartNewSequenceResponse(BaseModel):
+    """Summary of sequence advancement and abandoned incomplete cycles."""
+
+    scope: Literal["teacher", "anganwadi", "all"]
+    teachers_updated: int
+    abandoned_cycles_count: int
+    preserved_completed_cycles_count: int
+    new_sequence_numbers: dict[str, int]
 
 
 class CreateSessionRequest(BaseModel):

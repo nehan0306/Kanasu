@@ -16,6 +16,8 @@ services:
         generateValue: true
       - key: SESSION_QUESTION_COUNT
         value: "2"
+      - key: MIN_ELIGIBLE_CHILDREN
+        value: "1"
       - key: DATABASE_URL
         sync: false
       - key: GOOGLE_CLIENT_ID
@@ -31,8 +33,6 @@ services:
       - key: S3_REGION
         sync: false
       - key: VOICE_PROVIDER
-        value: sarvam
-      - key: TTS_PROVIDER
         value: sarvam
       - key: SARVAM_API_KEY
         sync: false

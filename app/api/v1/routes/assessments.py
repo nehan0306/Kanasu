@@ -1,7 +1,7 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_operator
@@ -14,6 +14,8 @@ from app.schemas.assessment import (
     CreateCycleRequest,
     CreateSessionRequest,
     SessionQuestionDto,
+    StartNewSequenceRequest,
+    StartNewSequenceResponse,
 )
 from app.services.assessment_service import (
     AssessmentConflictError,
@@ -25,6 +27,8 @@ from app.services.assessment_service import (
     get_assessment_cycle,
     get_next_session_question,
     get_session_questions,
+    list_assessment_cycles,
+    start_new_assessment_sequence,
 )
 from app.services.directory_service import DirectoryAccessDeniedError, DirectoryNotFoundError
 from app.services.question_bank_service import ActiveQuestionBankNotFoundError
@@ -46,6 +50,56 @@ def post_assessment_cycle(
     try:
         return create_assessment_cycle(db=db, operator_id=current_operator.id, request=payload)
     except (DirectoryNotFoundError, ActiveQuestionBankNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except DirectoryAccessDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except AssessmentValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except AssessmentConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.get("/assessment-cycles", response_model=list[AssessmentCycleDto])
+def get_assessment_cycles(
+    anganwadi_id: uuid.UUID | None = Query(default=None),
+    teacher_id: uuid.UUID | None = Query(default=None),
+    child_id: uuid.UUID | None = Query(default=None),
+    current_sequence_only: bool = Query(default=True),
+    current_operator: Operator = Depends(get_current_operator),
+    db: Session = Depends(get_db),
+) -> list[AssessmentCycleDto]:
+    """List server-authoritative assessment cycles for frontend state synchronization."""
+    try:
+        return list_assessment_cycles(
+            db=db,
+            operator_id=current_operator.id,
+            anganwadi_id=anganwadi_id,
+            teacher_id=teacher_id,
+            child_id=child_id,
+            current_sequence_only=current_sequence_only,
+        )
+    except DirectoryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except DirectoryAccessDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.post("/assessment-sequences/start", response_model=StartNewSequenceResponse)
+def post_start_new_sequence(
+    payload: StartNewSequenceRequest | None = None,
+    current_operator: Operator = Depends(get_current_operator),
+    db: Session = Depends(get_db),
+) -> StartNewSequenceResponse:
+    """Start a new assessment sequence at teacher, Anganwadi, or global dashboard level."""
+    req = payload or StartNewSequenceRequest()
+    try:
+        return start_new_assessment_sequence(
+            db=db,
+            operator_id=current_operator.id,
+            anganwadi_id=req.anganwadi_id,
+            teacher_id=req.teacher_id,
+        )
+    except DirectoryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DirectoryAccessDeniedError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

@@ -3,7 +3,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -36,12 +36,8 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
     if media is None or media.upload_status != "UPLOADED":
         return
 
-    if media.job_status == "COMPLETED":
+    if media.job_status in ("PROCESSING", "COMPLETED"):
         return
-
-    media.job_status = "PROCESSING"
-    media.job_attempts += 1
-    db.commit()
 
     response = db.get(AssessmentResponse, media.response_id) if media.response_id else None
     if response is None:
@@ -53,9 +49,36 @@ def process_media_asset_sync(db: Session, media_asset_id: uuid.UUID) -> None:
         )
         if response is not None:
             media.response_id = response.id
+            db.commit()
+
+    if response is None:
+        logger.info(
+            "Deferring voice processing for media_asset_id=%s until response metadata is linked.",
+            media_asset_id,
+        )
+        return
+
+    claimed = db.execute(
+        update(MediaAsset)
+        .where(
+            MediaAsset.id == media_asset_id,
+            MediaAsset.upload_status == "UPLOADED",
+            MediaAsset.job_status.in_(["PENDING", "QUEUED", "FAILED"]),
+        )
+        .values(
+            job_status="PROCESSING",
+            job_attempts=MediaAsset.job_attempts + 1,
+        )
+    )
+    db.commit()
+    if claimed.rowcount == 0:
+        return
+
+    db.refresh(media)
+    response = db.get(AssessmentResponse, response.id)
     if response is not None:
         response.evaluation_status = "PROCESSING"
-    db.commit()
+        db.commit()
 
     try:
         audio_bytes = download_audio_bytes(media.object_key)
@@ -115,6 +138,7 @@ def find_retryable_media_ids(
         select(MediaAsset.id)
         .where(
             MediaAsset.upload_status == "UPLOADED",
+            MediaAsset.response_id.is_not(None),
             MediaAsset.job_status.in_(["QUEUED", "FAILED"]),
             MediaAsset.job_attempts < limit_retries,
         )

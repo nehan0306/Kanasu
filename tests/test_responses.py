@@ -264,6 +264,15 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     audio_bytes = b"audio-uploaded-first"
     checksum = hashlib.sha256(audio_bytes).hexdigest()
 
+    scheduled: list[uuid.UUID] = []
+    stt_calls: list[str] = []
+    stub_speech = StubSpeechService()
+
+    class _CountingSpeechService:
+        async def transcribe_kn(self, audio_bytes: bytes, **kwargs):
+            stt_calls.append(kwargs.get("filename", ""))
+            return await stub_speech.transcribe_kn(audio_bytes, **kwargs)
+
     monkeypatch.setattr(
         "app.services.response_service.create_presigned_upload_url",
         lambda object_key, content_type: f"https://s3.local/{object_key}",
@@ -274,11 +283,15 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     )
     monkeypatch.setattr(
         "app.services.response_service._schedule_background_processing",
-        lambda _bg, _media_id: None,
+        lambda _bg, media_id: scheduled.append(media_id),
     )
     monkeypatch.setattr(
         "app.workers.tasks.download_audio_bytes",
         lambda _object_key: audio_bytes,
+    )
+    monkeypatch.setattr(
+        "app.workers.tasks.get_speech_service",
+        lambda: _CountingSpeechService(),
     )
 
     init_res = client.post(
@@ -295,7 +308,7 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     )
     media_id = init_res.json()["media_id"]
 
-    # Complete upload BEFORE submitting response metadata
+    # Complete upload BEFORE submitting response metadata: must NOT schedule STT yet
     assert (
         client.post(
             f"/api/v1/media/{media_id}/upload-complete",
@@ -304,10 +317,17 @@ def test_upload_before_metadata_still_evaluates_after_linking(
         ).status_code
         == 200
     )
+    assert scheduled == []
 
-    # Worker runs before metadata exists, then metadata arrives and re-queues
+    # Even if worker is invoked before metadata exists, it defers without calling STT
     process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+    assert stt_calls == []
+    media_before = db_session.get(MediaAsset, uuid.UUID(media_id))
+    assert media_before is not None
+    assert media_before.job_status == "PENDING"
+    assert media_before.job_attempts == 0
 
+    # Metadata arrives and links media -> schedules STT exactly once
     resp = client.post(
         f"/api/v1/sessions/{session['id']}/responses",
         headers={**headers, "Idempotency-Key": "req-after-upload"},
@@ -320,9 +340,13 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     )
     assert resp.status_code == 200
     response_id = resp.json()["id"]
+    assert scheduled == [uuid.UUID(media_id)]
 
-    # Worker runs again and updates the newly linked AssessmentResponse
+    # Worker runs once and updates the newly linked AssessmentResponse
     process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+    # Subsequent invocation is a no-op (no duplicate STT call)
+    process_media_asset_sync(db=db_session, media_asset_id=uuid.UUID(media_id))
+    assert len(stt_calls) == 1
 
     eval_res = client.get(
         f"/api/v1/assessment-responses/{response_id}/evaluation",
@@ -331,6 +355,99 @@ def test_upload_before_metadata_still_evaluates_after_linking(
     assert eval_res.status_code == 200
     assert eval_res.json()["evaluation_status"] == "COMPLETED"
     assert eval_res.json()["transcript_kn"] == "ಕೆಂಪು"
+
+
+def test_processing_guard_and_client_disconnect_handling(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import ClientDisconnect, Request
+
+    headers, session, questions = _setup_session(client, db_session)
+    q1_id = questions[0]["question_id"]
+    audio_bytes = b"audio-in-progress"
+    checksum = hashlib.sha256(audio_bytes).hexdigest()
+
+    scheduled: list[uuid.UUID] = []
+    stt_calls: list[str] = []
+    stub_speech = StubSpeechService()
+
+    class _CountingSpeechService:
+        async def transcribe_kn(self, audio_bytes: bytes, **kwargs):
+            stt_calls.append(kwargs.get("filename", ""))
+            return await stub_speech.transcribe_kn(audio_bytes, **kwargs)
+
+    monkeypatch.setattr(
+        "app.services.response_service.create_presigned_upload_url",
+        lambda object_key, content_type: f"https://s3.local/{object_key}",
+    )
+    monkeypatch.setattr(
+        "app.services.response_service.verify_uploaded_object",
+        lambda object_key, expected_size_bytes: True,
+    )
+    monkeypatch.setattr(
+        "app.services.response_service._schedule_background_processing",
+        lambda _bg, media_id: scheduled.append(media_id),
+    )
+    monkeypatch.setattr(
+        "app.workers.tasks.download_audio_bytes",
+        lambda _object_key: audio_bytes,
+    )
+    monkeypatch.setattr(
+        "app.workers.tasks.get_speech_service",
+        lambda: _CountingSpeechService(),
+    )
+
+    init_res = client.post(
+        "/api/v1/media/upload-init",
+        headers=headers,
+        json={
+            "session_id": session["id"],
+            "question_id": q1_id,
+            "format": "audio/mp4",
+            "size_bytes": len(audio_bytes),
+            "checksum_sha256": checksum,
+            "duration_ms": 1000,
+        },
+    )
+    media_id = uuid.UUID(init_res.json()["media_id"])
+
+    # Simulate media already actively PROCESSING when metadata arrives / second worker fires
+    media = db_session.get(MediaAsset, media_id)
+    assert media is not None
+    media.upload_status = "UPLOADED"
+    media.job_status = "PROCESSING"
+    db_session.commit()
+
+    resp = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers={**headers, "Idempotency-Key": "req-while-processing"},
+        json={
+            "question_id": q1_id,
+            "capture_status": "CAPTURED",
+            "attempt_count": 1,
+            "media_asset_id": str(media_id),
+        },
+    )
+    assert resp.status_code == 200
+    assert scheduled == []
+
+    # Second concurrent worker attempt must skip while job_status == PROCESSING
+    process_media_asset_sync(db=db_session, media_asset_id=media_id)
+    assert stt_calls == []
+
+    # ClientDisconnect mid-body returns 499 cleanly without ASGI traceback
+    async def _raise_disconnect(self: Request) -> bytes:
+        raise ClientDisconnect()
+
+    monkeypatch.setattr(Request, "body", _raise_disconnect)
+    disconnect_res = client.post(
+        f"/api/v1/sessions/{session['id']}/responses",
+        headers=headers,
+        json={"question_id": q1_id, "capture_status": "CAPTURED"},
+    )
+    assert disconnect_res.status_code == 499
 
 
 def test_retry_pending_jobs_recovers_failed_job_and_respects_max_retries(

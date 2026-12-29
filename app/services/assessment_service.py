@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -12,7 +13,7 @@ from app.models.assessment import (
     AssessmentSession,
     AssessmentSessionQuestion,
 )
-from app.models.directory import Child, Teacher
+from app.models.directory import Anganwadi, Child, Teacher
 from app.models.question_bank import Question, QuestionBankVersion
 from app.models.response import AssessmentResponse
 from app.schemas.assessment import (
@@ -20,8 +21,10 @@ from app.schemas.assessment import (
     AssessmentSessionDto,
     CreateCycleRequest,
     SessionQuestionDto,
+    StartNewSequenceResponse,
 )
 from app.services.directory_service import (
+    DirectoryNotFoundError,
     verify_operator_anganwadi_access,
 )
 from app.services.question_bank_service import get_active_question_bank_version
@@ -61,6 +64,7 @@ def _cycle_to_dto(db: Session, cycle: AssessmentCycle) -> AssessmentCycleDto:
         bank_version_id=cycle.bank_version_id,
         question_bank_version=bank.version_label if bank else None,
         operator_id=cycle.operator_id,
+        sequence_no=cycle.sequence_no,
         status=cycle.status,
         created_at=cycle.created_at,
         updated_at=cycle.updated_at,
@@ -139,6 +143,26 @@ def create_assessment_cycle(
     if child.teacher_id != request.teacher_id:
         raise AssessmentValidationError("Child is not assigned to the selected teacher.")
 
+    current_seq = teacher.current_sequence_no
+    existing = db.scalar(
+        select(AssessmentCycle).where(
+            AssessmentCycle.child_id == request.child_id,
+            AssessmentCycle.teacher_id == request.teacher_id,
+            AssessmentCycle.sequence_no == current_seq,
+        )
+    )
+    if existing is not None:
+        if existing.status in ("OPEN", "PRE_COMPLETED"):
+            return _cycle_to_dto(db, existing)
+        if existing.status == "COMPLETED":
+            raise AssessmentConflictError(
+                f"Child has already completed assessment sequence {current_seq}. "
+                "Start a new assessment sequence before reassessing."
+            )
+        raise AssessmentConflictError(
+            f"Assessment cycle for sequence {current_seq} is in status {existing.status}."
+        )
+
     active_bank = get_active_question_bank_version(db)
 
     cycle = AssessmentCycle(
@@ -147,12 +171,183 @@ def create_assessment_cycle(
         anganwadi_id=request.anganwadi_id,
         bank_version_id=active_bank.id,
         operator_id=operator_id,
+        sequence_no=current_seq,
         status="OPEN",
     )
     db.add(cycle)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raced = db.scalar(
+            select(AssessmentCycle).where(
+                AssessmentCycle.child_id == request.child_id,
+                AssessmentCycle.teacher_id == request.teacher_id,
+                AssessmentCycle.sequence_no == current_seq,
+            )
+        )
+        if raced is not None and raced.status in ("OPEN", "PRE_COMPLETED"):
+            return _cycle_to_dto(db, raced)
+        raise AssessmentConflictError(
+            f"Child already has an assessment cycle for sequence {current_seq}."
+        ) from exc
     db.refresh(cycle)
     return _cycle_to_dto(db, cycle)
+
+
+def list_assessment_cycles(
+    db: Session,
+    operator_id: uuid.UUID,
+    anganwadi_id: uuid.UUID | None = None,
+    teacher_id: uuid.UUID | None = None,
+    child_id: uuid.UUID | None = None,
+    current_sequence_only: bool = True,
+) -> list[AssessmentCycleDto]:
+    """List server-authoritative assessment cycles for state synchronization."""
+    if anganwadi_id is not None:
+        verify_operator_anganwadi_access(db, operator_id, anganwadi_id)
+
+    stmt = select(AssessmentCycle)
+    if current_sequence_only:
+        stmt = stmt.join(Teacher, Teacher.id == AssessmentCycle.teacher_id).where(
+            AssessmentCycle.sequence_no == Teacher.current_sequence_no,
+            AssessmentCycle.status != "ABANDONED",
+        )
+    if anganwadi_id is not None:
+        stmt = stmt.where(AssessmentCycle.anganwadi_id == anganwadi_id)
+    if teacher_id is not None:
+        stmt = stmt.where(AssessmentCycle.teacher_id == teacher_id)
+    if child_id is not None:
+        stmt = stmt.where(AssessmentCycle.child_id == child_id)
+
+    stmt = stmt.order_by(AssessmentCycle.updated_at.desc(), AssessmentCycle.created_at.desc())
+    cycles = list(db.scalars(stmt).all())
+    if not cycles:
+        return []
+
+    bank_ids = {c.bank_version_id for c in cycles}
+    banks = {
+        b.id: b.version_label
+        for b in db.scalars(
+            select(QuestionBankVersion).where(QuestionBankVersion.id.in_(bank_ids))
+        ).all()
+    }
+    return [
+        AssessmentCycleDto(
+            id=cycle.id,
+            child_id=cycle.child_id,
+            teacher_id=cycle.teacher_id,
+            anganwadi_id=cycle.anganwadi_id,
+            bank_version_id=cycle.bank_version_id,
+            question_bank_version=banks.get(cycle.bank_version_id),
+            operator_id=cycle.operator_id,
+            sequence_no=cycle.sequence_no,
+            status=cycle.status,
+            created_at=cycle.created_at,
+            updated_at=cycle.updated_at,
+        )
+        for cycle in cycles
+    ]
+
+
+def start_new_assessment_sequence(
+    db: Session,
+    operator_id: uuid.UUID,
+    anganwadi_id: uuid.UUID | None = None,
+    teacher_id: uuid.UUID | None = None,
+) -> StartNewSequenceResponse:
+    """Advance to a new PRE->POST assessment sequence at teacher, Anganwadi, or global level.
+
+    - Preserves all COMPLETED cycles for historical reporting and teacher rankings.
+    - Marks any incomplete (OPEN / PRE_COMPLETED) cycles and their IN_PROGRESS sessions as ABANDONED.
+    - Increments current_sequence_no for teachers that have at least one cycle in the current sequence
+      (making accidental double-taps idempotent).
+    """
+    if teacher_id is not None:
+        teacher = db.get(Teacher, teacher_id)
+        if teacher is None or not teacher.is_active:
+            raise DirectoryNotFoundError("Teacher not found or inactive.")
+        verify_operator_anganwadi_access(db, operator_id, teacher.anganwadi_id)
+        if anganwadi_id is not None and teacher.anganwadi_id != anganwadi_id:
+            raise AssessmentValidationError("Teacher is not assigned to the selected Anganwadi.")
+        scope = "teacher"
+        teachers = [teacher]
+    elif anganwadi_id is not None:
+        verify_operator_anganwadi_access(db, operator_id, anganwadi_id)
+        scope = "anganwadi"
+        teachers = list(
+            db.scalars(
+                select(Teacher).where(
+                    Teacher.anganwadi_id == anganwadi_id,
+                    Teacher.is_active.is_(True),
+                )
+            ).all()
+        )
+    else:
+        scope = "all"
+        teachers = list(
+            db.scalars(
+                select(Teacher)
+                .join(Anganwadi, Anganwadi.id == Teacher.anganwadi_id)
+                .where(
+                    Anganwadi.is_active.is_(True),
+                    Teacher.is_active.is_(True),
+                )
+            ).all()
+        )
+
+    now = datetime.now(timezone.utc)
+    teachers_updated = 0
+    abandoned_cycles_count = 0
+    preserved_completed_cycles_count = 0
+    new_sequence_numbers: dict[str, int] = {}
+
+    for teacher in teachers:
+        current_cycles = list(
+            db.scalars(
+                select(AssessmentCycle).where(
+                    AssessmentCycle.teacher_id == teacher.id,
+                    AssessmentCycle.sequence_no == teacher.current_sequence_no,
+                )
+            ).all()
+        )
+        if not current_cycles:
+            new_sequence_numbers[str(teacher.id)] = teacher.current_sequence_no
+            continue
+
+        incomplete_cycle_ids: list[uuid.UUID] = []
+        for cycle in current_cycles:
+            if cycle.status == "COMPLETED":
+                preserved_completed_cycles_count += 1
+            elif cycle.status in ("OPEN", "PRE_COMPLETED"):
+                cycle.status = "ABANDONED"
+                cycle.updated_at = now
+                incomplete_cycle_ids.append(cycle.id)
+                abandoned_cycles_count += 1
+
+        if incomplete_cycle_ids:
+            open_sessions = db.scalars(
+                select(AssessmentSession).where(
+                    AssessmentSession.cycle_id.in_(incomplete_cycle_ids),
+                    AssessmentSession.status == "IN_PROGRESS",
+                )
+            ).all()
+            for session in open_sessions:
+                session.status = "ABANDONED"
+                session.completed_at = now
+
+        teacher.current_sequence_no += 1
+        teachers_updated += 1
+        new_sequence_numbers[str(teacher.id)] = teacher.current_sequence_no
+
+    db.commit()
+    return StartNewSequenceResponse(
+        scope=scope,
+        teachers_updated=teachers_updated,
+        abandoned_cycles_count=abandoned_cycles_count,
+        preserved_completed_cycles_count=preserved_completed_cycles_count,
+        new_sequence_numbers=new_sequence_numbers,
+    )
 
 
 def get_assessment_cycle(
@@ -190,7 +385,11 @@ def create_assessment_session(
         )
     )
     if existing is not None:
-        raise AssessmentConflictError(f"{stage} session already exists for this cycle.")
+        if existing.status == "IN_PROGRESS":
+            return AssessmentSessionDto.model_validate(existing)
+        raise AssessmentConflictError(
+            f"{stage} session already exists for this cycle with status {existing.status}."
+        )
 
     excluded_question_ids: set[uuid.UUID] = set()
     if stage == "POST":
@@ -250,7 +449,19 @@ def create_assessment_session(
             )
         )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.scalar(
+            select(AssessmentSession).where(
+                AssessmentSession.cycle_id == cycle_id,
+                AssessmentSession.stage == stage,
+            )
+        )
+        if existing is not None and existing.status == "IN_PROGRESS":
+            return AssessmentSessionDto.model_validate(existing)
+        raise AssessmentConflictError(f"{stage} session already exists for this cycle.") from exc
     db.refresh(session)
     return AssessmentSessionDto.model_validate(session)
 
