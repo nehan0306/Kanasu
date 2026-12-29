@@ -47,8 +47,8 @@ def _period_cutoff(period: str | None) -> tuple[str, datetime | None]:
 def _compute_cycle_result_internal(
     db: Session,
     cycle: AssessmentCycle,
-) -> tuple[ChildCycleResultDto, int, int, int]:
-    """Compute child cycle result plus (total_questions, missing_count, unclear_count)."""
+) -> tuple[ChildCycleResultDto, int, int, int, bool]:
+    """Compute child cycle result plus (total_questions, missing_count, unclear_count, has_pending_eval)."""
     child = db.get(Child, cycle.child_id)
     bank = db.get(QuestionBankVersion, cycle.bank_version_id)
 
@@ -68,6 +68,7 @@ def _compute_cycle_result_internal(
     unanswered_count = 0
     unclear_count = 0
     total_questions = 0
+    has_pending_eval = False
 
     for session in sessions:
         sq_rows = db.execute(
@@ -105,14 +106,15 @@ def _compute_cycle_result_internal(
                 unanswered_count += 1
             elif resp.capture_status in ("UNCLEAR", "TECHNICAL_ERROR"):
                 unclear_count += 1
-            elif resp.evaluation_status == "COMPLETED" and resp.score is not None:
-                if resp.score >= 0.5:
-                    correct_count += 1
+            elif resp.capture_status == "CAPTURED":
+                if resp.evaluation_status == "COMPLETED" and resp.score is not None:
+                    if resp.score >= 0.5:
+                        correct_count += 1
+                    else:
+                        incorrect_count += 1
+                    stage_scores.setdefault(session.stage, []).append(float(resp.score))
                 else:
-                    incorrect_count += 1
-
-            if resp.evaluation_status == "COMPLETED" and resp.score is not None:
-                stage_scores.setdefault(session.stage, []).append(float(resp.score))
+                    has_pending_eval = True
 
             outcomes.append(
                 QuestionOutcomeDto(
@@ -156,7 +158,7 @@ def _compute_cycle_result_internal(
         unclear_count=unclear_count,
         outcomes=outcomes,
     )
-    return dto, total_questions, unanswered_count, unclear_count
+    return dto, total_questions, unanswered_count, unclear_count, has_pending_eval
 
 
 def get_child_cycle_results(
@@ -169,7 +171,7 @@ def get_child_cycle_results(
     if cycle is None:
         raise AssessmentNotFoundError("Assessment cycle not found.")
     verify_operator_anganwadi_access(db, operator_id, cycle.anganwadi_id)
-    dto, _, _, _ = _compute_cycle_result_internal(db, cycle)
+    dto, _, _, _, _ = _compute_cycle_result_internal(db, cycle)
     return dto
 
 
@@ -194,13 +196,16 @@ def _build_teacher_report(
     total_unclear = 0
 
     for cycle in cycles:
-        result, q_total, q_missing, q_unclear = _compute_cycle_result_internal(db, cycle)
+        result, q_total, q_missing, q_unclear, has_pending_eval = _compute_cycle_result_internal(
+            db, cycle
+        )
         total_questions += q_total
         total_missing += q_missing
         total_unclear += q_unclear
 
         if (
             cycle.status == "COMPLETED"
+            and not has_pending_eval
             and result.pre_score is not None
             and result.post_score is not None
             and result.improvement is not None
@@ -353,11 +358,20 @@ def list_teacher_rankings(
 
     eligible_reports = sorted(
         [r for r in reports if r.eligible and r.overall_score is not None],
-        key=lambda r: r.overall_score or 0.0,
-        reverse=True,
+        key=lambda r: (
+            -(r.overall_score or 0.0),
+            -(r.average_improvement or 0.0),
+            -r.eligible_child_count,
+            r.teacher_name.lower(),
+        ),
     )
+    prev_score: float | None = None
+    current_rank = 0
     for idx, report in enumerate(eligible_reports, start=1):
-        report.rank = idx
+        if prev_score is None or report.overall_score != prev_score:
+            current_rank = idx
+            prev_score = report.overall_score
+        report.rank = current_rank
 
     ineligible_reports = sorted(
         [r for r in reports if not r.eligible],

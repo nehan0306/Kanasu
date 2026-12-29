@@ -12,7 +12,7 @@ from app.voice.factory import get_speech_service, get_tts_service
 
 
 def test_factory_selects_bhashini_for_stt_and_tts() -> None:
-    cfg = Settings(voice_provider="bhashini")
+    cfg = Settings(voice_provider="bhashini", tts_provider="")
     assert isinstance(get_speech_service(cfg), BhashiniSpeechService)
     assert isinstance(get_tts_service(cfg), BhashiniTTSService)
 
