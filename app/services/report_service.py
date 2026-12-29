@@ -94,7 +94,7 @@ def _compute_cycle_result_internal(
                         question_id=question.id,
                         prompt_kn=question.prompt_kn,
                         stage=session.stage,
-                        capture_status="NO_RESPONSE",
+                        capture_status="NOT_SYNCED",
                         evaluation_status="PENDING",
                         transcript_kn=None,
                         score=None,

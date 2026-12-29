@@ -307,6 +307,7 @@ def test_teacher_rankings_ties_unclear_exclusion_and_pending_guard(
             AssessmentSessionQuestion(session_id=pre_s.id, question_id=q1.id, sequence_no=1),
             AssessmentSessionQuestion(session_id=pre_s.id, question_id=q2.id, sequence_no=2),
             AssessmentSessionQuestion(session_id=post_s.id, question_id=q1.id, sequence_no=1),
+            AssessmentSessionQuestion(session_id=post_s.id, question_id=q2.id, sequence_no=2),
             AssessmentResponse(
                 session_id=pre_s.id,
                 question_id=q1.id,
@@ -322,7 +323,7 @@ def test_teacher_rankings_ties_unclear_exclusion_and_pending_guard(
                 evaluation_status="COMPLETED",
                 score=0.0,
             ),
-            # Pending POST evaluation must prevent premature eligibility
+            # Pending POST evaluation must prevent premature eligibility; POST q2 is unsynced
             AssessmentResponse(
                 session_id=post_s.id,
                 question_id=q1.id,
@@ -340,11 +341,18 @@ def test_teacher_rankings_ties_unclear_exclusion_and_pending_guard(
     )
     headers = {"Authorization": f"Bearer {create_access_token(subject=str(op.id))}"}
 
-    # Verify UNCLEAR was excluded from PRE score
+    # Verify UNCLEAR was excluded from PRE score and unsynced POST q2 reports NOT_SYNCED
     cycle_res = client.get(f"/api/v1/assessment-cycles/{pending_cycle.id}/results", headers=headers)
     assert cycle_res.status_code == 200
-    assert cycle_res.json()["pre_score"] == 100.0
-    assert cycle_res.json()["unclear_count"] == 1
+    cycle_body = cycle_res.json()
+    assert cycle_body["pre_score"] == 100.0
+    assert cycle_body["unclear_count"] == 1
+    assert cycle_body["unanswered_count"] == 1
+    unsynced_outcomes = [
+        o for o in cycle_body["outcomes"] if o["stage"] == "POST" and o["question_id"] == str(q2.id)
+    ]
+    assert len(unsynced_outcomes) == 1
+    assert unsynced_outcomes[0]["capture_status"] == "NOT_SYNCED"
 
     # Verify Alpha & Beta share rank 1, and Gamma is ineligible (0 eligible children)
     rankings = client.get("/api/v1/reports/teachers/rankings", headers=headers).json()
